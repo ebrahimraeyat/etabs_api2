@@ -5,7 +5,7 @@ import math
 import pandas as pd
 import numpy as np
 
-etabs_api_path = Path(__file__).parent.parent
+etabs_api_path = Path(__file__).parent.parent / 'src'
 sys.path.insert(0, str(etabs_api_path))
 
 from python_functions import get_temp_filepath

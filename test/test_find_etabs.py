@@ -4,7 +4,7 @@ from pathlib import Path
 FREECADPATH = 'H:\\program files\\FreeCAD 0.19\\bin'
 sys.path.append(FREECADPATH)
 
-etabs_api_path = Path(__file__).parent.parent
+etabs_api_path = Path(__file__).parent.parent / 'src'
 sys.path.insert(0, str(etabs_api_path))
 import FreeCAD
 import find_etabs

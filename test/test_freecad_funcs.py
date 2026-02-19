@@ -5,7 +5,7 @@ import numpy as np
 
 FREECADPATH = 'G:\\program files\\FreeCAD 0.19\\bin'
 sys.path.append(FREECADPATH)
-etabs_api_path = Path(__file__).parent.parent
+etabs_api_path = Path(__file__).parent.parent / 'src'
 
 import freecad_funcs
 import FreeCAD

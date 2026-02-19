@@ -6,7 +6,7 @@ import math
 import numpy as np
 import pandas as pd
 
-etabs_api_path = Path(__file__).parent.parent
+etabs_api_path = Path(__file__).parent.parent / 'src'
 sys.path.insert(0, str(etabs_api_path))
 
 from shayesteh import etabs, open_etabs_file, version

@@ -3,7 +3,7 @@ from pathlib import Path
 
 import numpy as np
 
-etabs_api_path = Path(__file__).parent.parent
+etabs_api_path = Path(__file__).parent.parent / 'src'
 sys.path.insert(0, str(etabs_api_path))
 
 import frame_obj_funcs as fof

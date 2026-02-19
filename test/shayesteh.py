@@ -2,8 +2,13 @@ import os
 from pathlib import Path
 from typing import Union
 import tempfile
+import sys
 
-import etabs_obj
+# Add src directory to path for etabs_api imports
+src_path = Path(__file__).parent.parent / 'src'
+sys.path.insert(0, str(src_path))
+
+from etabs_api import etabs_obj
 
 # global etabs
 # global open_model

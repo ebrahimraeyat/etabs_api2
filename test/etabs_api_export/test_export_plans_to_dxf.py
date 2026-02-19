@@ -2,10 +2,10 @@ import sys
 from pathlib import Path
 import pytest
 
-etabs_api_path = Path(__file__).parent.parent
+etabs_api_path = Path(__file__).parent.parent.parent / 'src'
 sys.path.insert(0, str(etabs_api_path))
 
-from etabs_api_export import export_plans_to_dxf
+from etabs_api.etabs_api_export import export_plans_to_dxf
 
 from shayesteh import etabs, open_etabs_file
 from python_functions import get_temp_filepath
