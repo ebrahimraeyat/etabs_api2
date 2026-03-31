@@ -9,10 +9,12 @@ import matplotlib.pyplot as plt
 
 import ezdxf
 
+from etabs_api.python_functions import open_file
+
 # try:
 #     from docx.shared import Inches
 # except ImportError:
-#     import freecad_funcs
+#     from . import freecad_funcs
 #     package = 'python-docx'
 #     freecad_funcs.install_package(package)
 
@@ -159,7 +161,6 @@ def export_to_dxf(
         msp.add_blockref(block_name, (0 , 0))
     dwg.saveas(filename)
     if Open_file:
-        from python_functions import open_file
         open_file(filename=filename)
 
 
@@ -422,7 +423,6 @@ def export_to_dxf_beam_rebars(
         msp.add_blockref(block_name, (0 , 0))
     dwg.saveas(filename)
     if Open_file:
-        from python_functions import open_file
         open_file(filename=filename)
 
 def export_to_image_beam_rebars(
@@ -558,7 +558,6 @@ def export_to_image_beam_rebars(
     else:
         plt.show()
     if Open_file:
-        from python_functions import open_file
         open_file(filename=filename)
 
 

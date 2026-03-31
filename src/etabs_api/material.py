@@ -1,4 +1,4 @@
-from python_functions import change_unit
+from .python_functions import change_unit
 
 
 __all__ = ['Material']
@@ -156,7 +156,7 @@ class Material:
         else:
             par = 0.043 * weight_for_calculate_ec ** 1.5
         ec = par * fc ** 0.5
-        self.SapModel.PropMaterial.SetMPIsotropic(name, ec, 0.2, 0.0000055)
+        self.SapModel.PropMaterial.SetMPIsotropic(name, ec, 0.2, 0.00001)
         self.SapModel.PropMaterial.SetOConcrete(name, fc, is_lightweight, fcs_factor, ss_type, ssh_ys_type, strain_at_fc, strain_ultimate)
         self.etabs.set_current_unit('kgf', 'm')
         self.SapModel.PropMaterial.SetWeightAndMass(name, 1, 2500)

@@ -1,6 +1,6 @@
 
 from typing import Union
-import python_functions
+from . import python_functions
 import enum
 
 import pandas as pd

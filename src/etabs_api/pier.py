@@ -3,10 +3,10 @@ from typing import Iterable, Union
 import math
 import copy
 
-from python_functions import change_unit
+from .python_functions import change_unit
 
 try:
-    import freecad_funcs
+    from . import freecad_funcs
 except NameError:
     pass
 

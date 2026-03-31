@@ -11,7 +11,7 @@ from typing import Union
 import pandas as pd
 pd.options.mode.chained_assignment = None
 
-from python_functions import change_unit
+from .python_functions import change_unit
 
 
 __all__ = ['Design']
@@ -102,7 +102,7 @@ class Design:
                        type_: str='Concrete',
                        ):
         all_table = self.SapModel.DatabaseTables.GetAvailableTables()[1]
-        import python_functions
+        from . import python_functions
         if (
             type_ == 'Concrete' and
             python_functions.is_text_in_list_elements(all_table, 'Concrete Beam Design Summary')
@@ -408,7 +408,7 @@ class Design:
                 # scale factor set to 0.5 due to xi for 3 month equal to 1.0
                 self.SapModel.RespCombo.SetCaseList(f'deflection2_beam{beam_name}', 0, lc3, -0.5)
         self.etabs.run_analysis()
-        import python_functions
+        from . import python_functions
         pts = python_functions.flatten_list(beams_points) + new_points_for_get_deflection
         combos = ['deflection1'] + [f'deflection2_beam{beam_name}' for beam_name in beam_names]
         pts_displacements = self.etabs.results.get_points_min_max_displacements(points=pts, load_combinations=combos)

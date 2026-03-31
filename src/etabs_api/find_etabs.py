@@ -1,11 +1,6 @@
 from pathlib import Path
 import enum
 
-from PySide.QtGui import QMessageBox
-
-import FreeCAD
-if FreeCAD.GuiUp:
-    import FreeCADGui as Gui
 
 import importlib
 import etabs_obj
@@ -153,7 +148,7 @@ def get_process_of_exe_path(exe_path: Path) -> list:
     try:
         import psutil
     except ImportError:
-        import freecad_funcs
+        from . import freecad_funcs
         freecad_funcs.install_package(psutil)
         import psutil
     softwares = []

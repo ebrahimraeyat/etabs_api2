@@ -6,14 +6,14 @@ from typing import Union
 try:
     from docx.shared import Inches
 except ImportError:
-    import freecad_funcs
+    from . import freecad_funcs
     package = 'python-docx'
     freecad_funcs.install_package(package)
 
 try:
     import math2docx
 except ImportError:
-    import freecad_funcs
+    from . import freecad_funcs
     package = 'math2docx'
     freecad_funcs.install_package(package)
 

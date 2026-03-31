@@ -8,7 +8,7 @@ from dataclasses import dataclass
 import comtypes.client
 import pythoncom
 
-import freecad_funcs
+from . import freecad_funcs
 
 import clear_comtypes_cache
 

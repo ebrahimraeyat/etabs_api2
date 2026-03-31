@@ -22,7 +22,7 @@ def test_get_continuous_beam_groups_descending_x_chain():
     p4 = (-1, -20)
     """
 
-    from frame_obj import FrameObj
+    from etabs_api.frame_obj import FrameObj
 
     points = {
         'P1': (2.0, 10.0, 0.0),
@@ -558,7 +558,7 @@ def test_group_stacked_columns_by_points():
         {'UniqueName': 103, 'UniquePtI': 3, 'UniquePtJ': 4},
         {'UniqueName': 201, 'UniquePtI': 5, 'UniquePtJ': 6},
     ])
-    from frame_obj import FrameObj
+    from etabs_api.frame_obj import FrameObj
     frame_obj = FrameObj(etabs=None)
     groups = frame_obj.group_stacked_columns_by_points(points_df=points_df, columns_df=columns_df)
     # Should be two groups, one with 3 columns, one with 1

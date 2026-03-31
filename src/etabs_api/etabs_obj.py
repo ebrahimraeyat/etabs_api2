@@ -11,30 +11,30 @@ import math
 import sys
 import json
 
-from python_functions import change_unit
+from .python_functions import change_unit
 
 
-from load_patterns import LoadPatterns
-from load_cases import LoadCases
-from load_combinations import LoadCombination
-from story import Story
-from frame_obj import FrameObj
-from analyze import Analyze
-from view import View
-from database import DatabaseTables
-# from sections.sections import Sections
-from results import Results
-from points import Points
-from group import Group
-from select_obj import SelectObj
-from material import Material
-from area import Area
-from design import Design
-from prop_frame import PropFrame
-from diaphragm import Diaphragm
-from func import Func
-from pier import Pier
-from shearwall import ShearWall
+from .load_patterns import LoadPatterns
+from .load_cases import LoadCases
+from .load_combinations import LoadCombination
+from .story import Story
+from .frame_obj import FrameObj
+from .analyze import Analyze
+from .view import View
+from .database import DatabaseTables
+# from .sections.sections import Sections
+from .results import Results
+from .points import Points
+from .group import Group
+from .select_obj import SelectObj
+from .material import Material
+from .area import Area
+from .design import Design
+from .prop_frame import PropFrame
+from .diaphragm import Diaphragm
+from .func import Func
+from .pier import Pier
+from .shearwall import ShearWall
 
 __all__ = ['EtabsModel']
 
@@ -168,7 +168,7 @@ class EtabsModel:
         try:
             from pywinauto import Desktop
         except ImportError:
-            import freecad_funcs
+            from . import freecad_funcs
             freecad_funcs.install_package('pywinauto')
             from pywinauto import Desktop
         # windows = Desktop(backend="uia").windows(title_re=".*ETABS.*")

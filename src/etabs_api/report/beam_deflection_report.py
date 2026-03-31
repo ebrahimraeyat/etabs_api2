@@ -13,7 +13,7 @@ from matplotlib.lines import Line2D
 try:
     from docx.shared import Inches
 except ImportError:
-    import freecad_funcs
+    from . import freecad_funcs
     package = 'python-docx'
     freecad_funcs.install_package(package)
 

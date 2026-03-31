@@ -7,7 +7,7 @@ import pandas as pd
 import numpy as np
 from scipy.interpolate import interp1d
 
-import python_functions
+from . import python_functions
 
 # from steelas.member.member import SteelSection, SteelMember
 # from steelas.data.io import MemberLibrary

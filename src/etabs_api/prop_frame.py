@@ -5,7 +5,7 @@ import copy
 
 import pandas as pd
 
-from python_functions import change_unit, broadcast
+from .python_functions import change_unit, broadcast
 
 
 __all__ = ['PropFrame']

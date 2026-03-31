@@ -2,10 +2,10 @@ import sys
 from pathlib import Path
 import math
 
-etabs_api_path = Path(__file__).parent.parent / 'src'
-sys.path.insert(0, str(etabs_api_path))
+# etabs_api_path = Path(__file__).parent.parent / 'src'
+# sys.path.insert(0, str(etabs_api_path))
 
-from load_combinations import get_mabhas6_load_combinations, generate_concrete_load_combinations
+from etabs_api.load_combinations import get_mabhas6_load_combinations, generate_concrete_load_combinations
 
 
 def test_get_mabhas6_load_combinations():

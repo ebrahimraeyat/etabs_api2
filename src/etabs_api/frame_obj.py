@@ -5,10 +5,10 @@ import copy
 
 import pandas as pd
 
-from python_functions import change_unit, get_column_labels
+from .python_functions import change_unit, get_column_labels
 
 try:
-    import freecad_funcs
+    from . import freecad_funcs
 except NameError:
     pass
 

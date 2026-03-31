@@ -4,13 +4,6 @@ import sys
 
 import numpy as np
 
-FREECADPATH = 'G:\\program files\\FreeCAD 0.19\\bin'
-sys.path.append(FREECADPATH)
-import FreeCAD
-
-filename = Path(__file__).absolute().parent / 'files' / 'freecad' / 'roof.FCStd'
-filename_mat = Path(__file__).absolute().parent / 'files' / 'freecad' / 'mat.FCStd'
-document= FreeCAD.openDocument(str(filename))
 
 etabs_api_path = Path(__file__).parent.parent / 'src'
 sys.path.insert(0, str(etabs_api_path))
