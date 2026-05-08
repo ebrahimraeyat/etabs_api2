@@ -183,3 +183,8 @@ test/files/backups/
 
 # civiltools
 test/files/*_table_results
+
+# AI prompt
+prompt_instructions.md
+copy.md
+

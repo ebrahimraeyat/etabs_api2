@@ -1,7 +1,7 @@
 from pathlib import Path
 import math
-from typing import Union
-from dataclasses import dataclass
+from typing import Union, Optional
+from dataclasses import dataclass, field
 
 import pandas as pd
 import numpy as np

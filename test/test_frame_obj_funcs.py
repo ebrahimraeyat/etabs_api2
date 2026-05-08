@@ -3,7 +3,7 @@ from pathlib import Path
 
 import numpy as np
 
-etabs_api_path = Path(__file__).parent.parent / 'src'
+etabs_api_path = Path(__file__).parent.parent / 'src' / 'etabs_api'
 sys.path.insert(0, str(etabs_api_path))
 
 import frame_obj_funcs as fof
@@ -231,3 +231,220 @@ def test_get_b_joint_shear_of_column():
         beams_c=beams_c,
     )
     np.testing.assert_allclose(b, 250, atol=.01)
+
+
+# ---------------------------------------------------------------------------
+# Tests for joint shear check (ACI 318-19 §18.8)
+# ---------------------------------------------------------------------------
+
+def test_get_joint_confinement():
+    b_col_perp = 500  # mm
+    min_w = 0.75 * b_col_perp  # 375 mm
+
+    # Both faces confined
+    assert fof.get_joint_confinement([400], [380], b_col_perp) is True
+
+    # One face below threshold → not confined
+    assert fof.get_joint_confinement([400], [370], b_col_perp) is False
+
+    # Both faces below threshold
+    assert fof.get_joint_confinement([300], [300], b_col_perp) is False
+
+    # No beams on one face
+    assert fof.get_joint_confinement([400], [], b_col_perp) is False
+    assert fof.get_joint_confinement([], [], b_col_perp) is False
+
+    # Multiple beams on a face – at least one qualifying is enough
+    assert fof.get_joint_confinement([200, 400], [375], b_col_perp) is True
+    assert fof.get_joint_confinement([200, 300], [375], b_col_perp) is False
+
+    # Custom confinement_ratio
+    assert fof.get_joint_confinement([600], [600], b_col_perp, confinement_ratio=0.5) is True
+    assert fof.get_joint_confinement([200], [200], b_col_perp, confinement_ratio=0.5) is False
+
+
+def test_joint_shear_check_intermediate_not_confined():
+    """
+    Reference: screenshot example (kgf/cm² converted to SI).
+    fc=300 kgf/cm²≈29.4 MPa, fy=4000 kgf/cm²≈392 MPa
+    b_col=h_col=500mm, b_beam=450mm, d=385mm
+    As_top=As_bot=1400 mm² both beams
+    Column continuous, Beam continuous, Not confined → α=1.2, φ=0.75
+    """
+    inp = fof.JointShearInputs(
+        ductility='intermediate',
+        fc=29.4, fy=392.0,
+        b_col=500, h_col=500, b_col_perp=500,
+        h_col_top=3700, h_col_bottom=3700,
+        b_beam_plus=450, h_beam_plus=450,
+        d_beam_plus_top=385, d_beam_plus_bot=385,
+        as_beam_plus_top=1400, as_beam_plus_bot=1400,
+        l_beam_plus=5000,
+        b_beam_minus=450, h_beam_minus=450,
+        d_beam_minus_top=385, d_beam_minus_bot=385,
+        as_beam_minus_top=1400, as_beam_minus_bot=1400,
+        l_beam_minus=5000,
+        transverse_beam_widths_face1=[],
+        transverse_beam_widths_face2=[],
+        column_continuous_override=True,
+        beam_continuous_override=True,
+        confined_override=False,
+    )
+    r = fof.joint_shear_check(inp)
+
+    assert r.column_continuous is True
+    assert r.beam_continuous is True
+    assert r.confined is False
+    np.testing.assert_allclose(r.alpha, 1.2)
+    np.testing.assert_allclose(r.phi, 0.75)
+
+    # A_j: b_e = min(450+500, 450+2*25, 500) = min(950, 500, 500) = 500
+    np.testing.assert_allclose(r.b_e, 500.0, atol=0.1)
+    np.testing.assert_allclose(r.a_j, 500.0 * 500.0, atol=1.0)
+
+    # Mn (intermediate → phi=1.0 in mpr):  ρ=1400/(450*385), Mn=As*fy*d*(1-0.59*ρ*fy/fc)
+    rho = 1400 / (450 * 385)
+    mn_expected = 1400 * 392 * 385 * (1 - 0.59 * rho * 392 / 29.4)
+    np.testing.assert_allclose(r.mn_plus_top, mn_expected, rtol=1e-5)
+    np.testing.assert_allclose(r.mn_minus_bot, mn_expected, rtol=1e-5)
+
+    # T1 = (As_plus_top + As_minus_bot) * fy = (1400+1400)*392
+    np.testing.assert_allclose(r.t1, 2 * 1400 * 392, rtol=1e-5)
+    np.testing.assert_allclose(r.t1, r.t2, rtol=1e-5)  # symmetric
+
+    # V_col = max(Mn1, Mn2) / L_avg  where Mn1=Mn2=2*mn_expected, L_avg=3700
+    np.testing.assert_allclose(r.v_col, 2 * mn_expected / 3700, rtol=1e-4)
+
+    v_u_expected = r.t1 - r.v_col
+    np.testing.assert_allclose(r.v_u, v_u_expected, rtol=1e-5)
+
+    # V_n = 1.2 * 1.0 * sqrt(29.4) * 250000
+    v_n_expected = 1.2 * 1.0 * np.sqrt(29.4) * 250000
+    np.testing.assert_allclose(r.v_n, v_n_expected, rtol=1e-4)
+
+    ratio_expected = v_u_expected / (0.75 * v_n_expected)
+    np.testing.assert_allclose(r.ratio, ratio_expected, rtol=1e-4)
+    assert r.passed == (ratio_expected <= 1.0)
+
+
+def test_joint_shear_check_high_confined():
+    """
+    Special Moment Frame (high ductility), confined joint.
+    Col continuous, beams continuous → α=1.7, φ=0.85, phi_mpr=1.25
+    """
+    inp = fof.JointShearInputs(
+        ductility='high',
+        fc=35.0, fy=420.0,
+        b_col=600, h_col=600, b_col_perp=600,
+        h_col_top=3200, h_col_bottom=3200,
+        b_beam_plus=350, h_beam_plus=600,
+        d_beam_plus_top=535, d_beam_plus_bot=535,
+        as_beam_plus_top=2000, as_beam_plus_bot=1000,
+        l_beam_plus=6000,
+        b_beam_minus=350, h_beam_minus=600,
+        d_beam_minus_top=535, d_beam_minus_bot=535,
+        as_beam_minus_top=2000, as_beam_minus_bot=1000,
+        l_beam_minus=6000,
+        transverse_beam_widths_face1=[460],   # ≥ 0.75*600=450 → confined
+        transverse_beam_widths_face2=[480],
+        column_continuous_override=True,
+        beam_continuous_override=True,
+    )
+    r = fof.joint_shear_check(inp)
+
+    assert r.confined is True
+    np.testing.assert_allclose(r.alpha, 1.7)
+    np.testing.assert_allclose(r.phi, 0.85)
+
+    # b_e: b_beam_avg=350, x=(600-350)/2=125
+    # candidates: 350+600=950, 350+2*125=600, 600 → min=600
+    np.testing.assert_allclose(r.b_e, 600.0, atol=0.1)
+    np.testing.assert_allclose(r.a_j, 600.0 * 600.0, atol=1.0)
+
+    # Mpr (high): phi=1.25
+    phi_m = 1.25
+    rho_top = 2000 / (350 * 535)
+    mpr_top = 2000 * phi_m * 420 * 535 * (1 - 0.59 * rho_top * phi_m * 420 / 35)
+    np.testing.assert_allclose(r.mn_plus_top, mpr_top, rtol=1e-5)
+
+    # T1 = max(As_top+As_bot, As_bot+As_top)*1.25*fy = (2000+1000)*1.25*420
+    np.testing.assert_allclose(r.t1, (2000 + 1000) * 1.25 * 420, rtol=1e-5)
+
+    v_n_expected = 1.7 * 1.0 * np.sqrt(35) * (600 * 600)
+    np.testing.assert_allclose(r.v_n, v_n_expected, rtol=1e-4)
+    np.testing.assert_allclose(r.phi_v_n, 0.85 * v_n_expected, rtol=1e-4)
+
+    ratio_expected = r.v_u / r.phi_v_n
+    np.testing.assert_allclose(r.ratio, ratio_expected, rtol=1e-5)
+    assert r.passed == (ratio_expected <= 1.0)
+
+
+def test_joint_shear_check_alpha_table_override():
+    """User supplies a custom alpha table; result must use the overridden values."""
+    inp = fof.JointShearInputs(
+        ductility='intermediate',
+        fc=30.0, fy=400.0,
+        b_col=500, h_col=500, b_col_perp=500,
+        h_col_top=3000, h_col_bottom=3000,
+        b_beam_plus=300, h_beam_plus=500,
+        d_beam_plus_top=440, d_beam_plus_bot=440,
+        as_beam_plus_top=1500, as_beam_plus_bot=800,
+        l_beam_plus=5000,
+        b_beam_minus=300, h_beam_minus=500,
+        d_beam_minus_top=440, d_beam_minus_bot=440,
+        as_beam_minus_top=1500, as_beam_minus_bot=800,
+        l_beam_minus=5000,
+        transverse_beam_widths_face1=[],
+        transverse_beam_widths_face2=[],
+        column_continuous_override=True,
+        beam_continuous_override=True,
+        confined_override=False,
+    )
+    # Default run: α should be 1.2 for (True, True, False)
+    r_default = fof.joint_shear_check(inp)
+    np.testing.assert_allclose(r_default.alpha, 1.2)
+
+    # Override: change that entry to 0.9
+    custom_table = dict(fof.DEFAULT_ALPHA_TABLE)
+    custom_table[(True, True, False)] = 0.9
+    r_custom = fof.joint_shear_check(inp, alpha_table=custom_table)
+    np.testing.assert_allclose(r_custom.alpha, 0.9)
+
+    # V_n must scale directly with alpha
+    np.testing.assert_allclose(
+        r_custom.v_n / r_default.v_n,
+        0.9 / 1.2,
+        rtol=1e-5,
+    )
+
+
+def test_joint_shear_check_continuity_auto():
+    """
+    Verify automatic continuity computation (no overrides).
+    Column top height < column depth  →  column not continuous.
+    Beam span too short for opposite beam depth  →  beams not continuous.
+    """
+    inp = fof.JointShearInputs(
+        ductility='intermediate',
+        fc=25.0, fy=400.0,
+        b_col=500, h_col=500, b_col_perp=500,
+        h_col_top=400,   # < h_col=500 → column NOT continuous
+        h_col_bottom=3000,
+        b_beam_plus=300, h_beam_plus=600,
+        d_beam_plus_top=530, d_beam_plus_bot=530,
+        as_beam_plus_top=1200, as_beam_plus_bot=600,
+        l_beam_plus=550,   # 550 - 250 = 300 < h_beam_minus=600 → NOT continuous
+        b_beam_minus=300, h_beam_minus=600,
+        d_beam_minus_top=530, d_beam_minus_bot=530,
+        as_beam_minus_top=1200, as_beam_minus_bot=600,
+        l_beam_minus=550,
+        transverse_beam_widths_face1=[],
+        transverse_beam_widths_face2=[],
+    )
+    r = fof.joint_shear_check(inp)
+
+    assert r.column_continuous is False
+    assert r.beam_continuous is False
+    assert r.confined is False
+    # (False, False, False) → α = 0.7
+    np.testing.assert_allclose(r.alpha, 0.7)

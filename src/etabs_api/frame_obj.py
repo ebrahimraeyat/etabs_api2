@@ -1,7 +1,10 @@
 from pathlib import Path
-from typing import Iterable, Union, List, Dict, Tuple, Set, Optional
+from typing import Iterable, Union, List, Dict, Tuple, Set, Optional, Callable
+import logging
 import math
 import copy
+
+logger = logging.getLogger(__name__)
 
 import pandas as pd
 
@@ -1913,7 +1916,267 @@ class FrameObj:
                 bots.append(bound)
         return tops, bots
 
+    def copy_frame_to_model(
+        self,
+        frame_name: str,
+        source_etabs: 'EtabsModel',
+        target_etabs: 'EtabsModel',
+        overwrite: bool = False,
+    ) -> Optional[str]:
+        """Copy a single frame from source to target model.
 
+        Copies the frame geometry, rectangular section (with rebar properties),
+        and end-length offsets from *source_etabs* into *target_etabs*.
+
+        Args:
+            frame_name: Unique name of the frame in the source model.
+            source_etabs: The source :class:`EtabsModel` instance.
+            target_etabs: The target :class:`EtabsModel` instance.
+            overwrite: If ``True``, overwrite an existing frame at the same
+                coordinates; if ``False``, skip and return ``None``.
+
+        Returns:
+            The new frame name in the target model, or ``None`` if skipped/failed.
+
+        Raises:
+            RuntimeError: If the frame cannot be created in the target model.
+        """
+        source_model = source_etabs.SapModel
+        target_model = target_etabs.SapModel
+
+        try:
+            conn = source_model.FrameObj.GetConnectivity(frame_name)
+            # conn: (PointCount, PointNames, ...)
+            p1_name = conn[1][0]
+            p2_name = conn[1][1]
+            x1, y1, z1 = source_model.PointObj.GetCoordCartesian(p1_name)[:3]
+            x2, y2, z2 = source_model.PointObj.GetCoordCartesian(p2_name)[:3]
+        except Exception as exc:
+            logger.error("Could not read geometry for frame '%s': %s", frame_name, exc)
+            return None
+
+        # Check if a frame already exists at these coordinates in target
+        target_frames = target_model.FrameObj.GetAllFrames()
+        existing_names: List[str] = list(target_frames[1]) if target_frames[0] > 0 else []
+
+        frame_result = target_model.FrameObj.AddByCoord(x1, y1, z1, x2, y2, z2, '', 'None')
+        new_name: str = frame_result[0]
+
+        if new_name in existing_names and not overwrite:
+            logger.debug("Frame at coordinates already exists in target, skipping (overwrite=False).")
+            return None
+
+        # Copy section
+        sec_name: str = source_model.FrameObj.GetSection(frame_name)[0]
+        target_section_names: List[str] = list(target_model.FrameObj.GetAllFrames()[2]) if target_model.FrameObj.GetAllFrames()[0] > 0 else []
+
+        if sec_name not in target_section_names:
+            try:
+                rect = source_model.PropFrame.GetRectangle(sec_name)
+                _, concrete, height, width = rect[0], rect[1], rect[2], rect[3]
+                target_model.PropFrame.SetRectangle(sec_name, concrete, height, width)
+            except Exception as exc:
+                logger.warning("Could not copy section '%s': %s", sec_name, exc)
+
+            # Copy rebar properties
+            try:
+                if source_etabs.frame_obj.is_column(frame_name):
+                    args = source_model.PropFrame.GetRebarColumn_1(sec_name)
+                    target_model.PropFrame.SetRebarColumn(sec_name, *args[:-4])
+                    if args[8] != args[14]:
+                        logger.info("Section '%s': corner bars differ from other longitudinal bars.", sec_name)
+                elif source_etabs.frame_obj.is_beam(frame_name):
+                    args = source_model.PropFrame.GetRebarBeam(sec_name)
+                    target_model.PropFrame.SetRebarBeam(sec_name, *args[:-1])
+            except Exception as exc:
+                logger.warning("Could not copy rebar for section '%s': %s", sec_name, exc)
+
+        try:
+            target_model.FrameObj.SetSection(new_name, sec_name)
+        except Exception as exc:
+            logger.error("Could not assign section '%s' to frame '%s': %s", sec_name, new_name, exc)
+
+        # Copy end-length offsets / insertion points
+        try:
+            offset = source_model.FrameObj.GetEndLengthOffset(frame_name)
+            # offset: (AutoOffset, Length1, Length2, RigidFact, ret)
+            target_model.FrameObj.SetEndLengthOffset(
+                new_name, offset[0], offset[1], offset[2], offset[3]
+            )
+        except Exception as exc:
+            logger.debug("Could not copy end offsets for frame '%s': %s", frame_name, exc)
+
+        logger.debug("Copied frame '%s' -> '%s'", frame_name, new_name)
+        return new_name
+
+def copy_elements_from_one_model_to_another(
+    source_etabs: 'EtabsModel',
+    target_etabs: 'EtabsModel',
+    selection: bool = False,
+    overwrite: bool = False,
+    include_beams: bool = True,
+    include_columns: bool = True,
+    progress_callback: Optional[Callable[[int, int, str], None]] = None,
+) -> List[str]:
+    """Copy beams and columns from *source_etabs* into *target_etabs*.
+
+    Copies frame geometry, rectangular section definitions, rebar properties,
+    and end-length offsets.  Both models are forced to N/mm units before any
+    API calls to guarantee numerical consistency.
+
+    Args:
+        source_etabs: The :class:`EtabsModel` to copy frames *from*.
+        target_etabs: The :class:`EtabsModel` to copy frames *into*.
+        selection: When ``True``, only process frames that are currently
+            selected in *source_etabs*.
+        overwrite: When ``True``, overwrite frames whose coordinates already
+            exist in the target model.  When ``False`` (default), those frames
+            are silently skipped.
+        include_beams: When ``True`` copy beam objects.
+        include_columns: When ``True`` copy column objects.
+        progress_callback: Optional callable invoked after each frame with
+            ``(current_index, total, frame_name)``.  Useful for progress bars
+            or logging in long-running operations.
+
+    Returns:
+        List of section names where the corner rebar differs from the other
+        longitudinal bars (these require manual review in the target model).
+
+    Raises:
+        ValueError: If *source_etabs* or *target_etabs* is ``None``.
+
+    Examples:
+        >>> diff_sections = etabs.frame_obj.copy_elements_from_one_model_to_another(
+        ...     source_etabs=model_a,
+        ...     target_etabs=model_b,
+        ... )
+        >>> print("Sections needing review:", diff_sections)
+    """
+    if source_etabs is None or target_etabs is None:
+        raise ValueError("source_etabs and target_etabs must not be None.")
+
+    source_etabs.set_current_unit('N', 'mm')
+    target_etabs.set_current_unit('N', 'mm')
+
+    source_model = source_etabs.SapModel
+    target_model = target_etabs.SapModel
+
+    frames_a = source_model.FrameObj.GetAllFrames()
+    frames_b = target_model.FrameObj.GetAllFrames()
+    frames_names_b: List[str] = list(frames_b[1]) if frames_b[0] > 0 else []
+    section_names_b: List[str] = list(frames_b[2]) if frames_b[0] > 0 else []
+
+    frame_names_all: List[str] = list(frames_a[1])
+    index_by_name = {name: i for i, name in enumerate(frame_names_all)}
+    frame_names_a: List[str] = frame_names_all
+
+    if not include_beams and not include_columns:
+        logger.info("Copy skipped: both include_beams and include_columns are False.")
+        return []
+
+    if include_beams != include_columns:
+        filtered_names: List[str] = []
+        for fn in frame_names_a:
+            orientation = source_model.FrameObj.GetDesignOrientation(str(fn))[0]
+            if include_columns and orientation == 1:
+                filtered_names.append(fn)
+            elif include_beams and orientation == 2:
+                filtered_names.append(fn)
+        frame_names_a = filtered_names
+
+    if selection:
+        frame_names_a = [
+            fn for fn in frame_names_a
+            if source_model.FrameObj.GetSelected(str(fn))[0]
+        ]
+        logger.info("Selection mode: %d frames selected in source model.", len(frame_names_a))
+
+    total: int = len(frame_names_a)
+
+    section_that_corner_bars_is_different: List[str] = []
+
+    for idx, frame_name in enumerate(frame_names_a):
+        try:
+            # Geometry
+            i = index_by_name[frame_name]
+            x1, y1, z1 = frames_a[6][i], frames_a[7][i], frames_a[8][i]
+            x2, y2, z2 = frames_a[9][i], frames_a[10][i], frames_a[11][i]
+
+            frame_result = target_model.FrameObj.AddByCoord(
+                x1, y1, z1, x2, y2, z2, '', 'None'
+            )
+            new_name: str = frame_result[0]
+
+            if new_name in frames_names_b and not overwrite:
+                logger.debug("Frame '%s' already exists in target, skipping.", new_name)
+                if progress_callback:
+                    progress_callback(idx + 1, total, frame_name)
+                continue
+
+            # Section
+            sec_name: str = source_model.FrameObj.GetSection(frame_name)[0]
+
+            if sec_name not in section_names_b:
+                try:
+                    rect = source_model.PropFrame.GetRectangle(sec_name)
+                    _, concrete, height, width = rect[0], rect[1], rect[2], rect[3]
+                    target_model.PropFrame.SetRectangle(sec_name, concrete, height, width)
+                except Exception as exc:
+                    logger.warning(
+                        "Frame '%s': could not copy section '%s': %s",
+                        frame_name, sec_name, exc,
+                    )
+
+                # Rebar
+                try:
+                    if source_etabs.frame_obj.is_column(frame_name):
+                        args = source_model.PropFrame.GetRebarColumn_1(sec_name)
+                        target_model.PropFrame.SetRebarColumn(sec_name, *args[:-4])
+                        if args[8] != args[14]:
+                            section_that_corner_bars_is_different.append(sec_name)
+                            logger.info(
+                                "Section '%s': corner bars differ from longitudinal bars.",
+                                sec_name,
+                            )
+                    elif source_etabs.frame_obj.is_beam(frame_name):
+                        args = source_model.PropFrame.GetRebarBeam(sec_name)
+                        target_model.PropFrame.SetRebarBeam(sec_name, *args[:-1])
+                except Exception as exc:
+                    logger.warning(
+                        "Frame '%s': could not copy rebar for section '%s': %s",
+                        frame_name, sec_name, exc,
+                    )
+
+                section_names_b.append(sec_name)
+
+            target_model.FrameObj.SetSection(new_name, sec_name)
+            frames_names_b.append(new_name)
+
+            # End-length offsets
+            try:
+                offset = source_model.FrameObj.GetEndLengthOffset(frame_name)
+                target_model.FrameObj.SetEndLengthOffset(
+                    new_name, offset[0], offset[1], offset[2], offset[3]
+                )
+            except Exception as exc:
+                logger.debug(
+                    "Frame '%s': could not copy end offsets: %s", frame_name, exc
+                )
+
+            logger.debug("Copied frame '%s' -> '%s'", frame_name, new_name)
+
+        except Exception as exc:
+            logger.error("Unexpected error processing frame '%s': %s", frame_name, exc)
+
+        if progress_callback:
+            progress_callback(idx + 1, total, frame_name)
+
+    logger.info(
+        "Copy complete. %d sections with differing corner bars: %s",
+        len(section_that_corner_bars_is_different),
+        section_that_corner_bars_is_different,
+    )
+    return section_that_corner_bars_is_different
 
 
 

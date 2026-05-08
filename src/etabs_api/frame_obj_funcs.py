@@ -1,4 +1,367 @@
-from typing import Union
+from typing import Union, Optional
+from dataclasses import dataclass, field
+import math
+
+
+# ---------------------------------------------------------------------------
+# ACI 318-19 Table 18.8.4.3 — alpha coefficients for joint shear strength
+#
+# Key: (column_continuous: bool, beam_continuous: bool, confined: bool)
+# Value: alpha coefficient
+#
+# This dict can be serialised to JSON and reloaded by a GUI so the user can
+# edit the values once and persist them (e.g. json.dump / json.load).
+# ---------------------------------------------------------------------------
+DEFAULT_ALPHA_TABLE: dict = {
+    (True,  True,  True ): 1.7,   # Continuous col + Continuous beams + Confined
+    (True,  True,  False): 1.2,   # Continuous col + Continuous beams + Not confined
+    (False, True,  True ): 1.2,   # Other col      + Continuous beams + Confined
+    (False, True,  False): 1.0,   # Other col      + Continuous beams + Not confined
+    (True,  False, True ): 0.7,   # Continuous col + Other beams      + Confined
+    (True,  False, False): 0.7,   # Continuous col + Other beams      + Not confined
+    (False, False, True ): 0.7,   # Other col      + Other beams      + Confined
+    (False, False, False): 0.7,   # Other col      + Other beams      + Not confined
+}
+
+# Strength-reduction factor φ per ACI 318-19 Section 21.2.4.3
+PHI_JOINT_SHEAR: dict = {
+    "intermediate": 0.75,
+    "high": 0.85,   # Special Moment Frame
+}
+
+
+# ---------------------------------------------------------------------------
+# Input / Output dataclasses
+# ---------------------------------------------------------------------------
+
+@dataclass
+class JointShearInputs:
+    """
+    All inputs required for a single-direction joint shear check
+    (ACI 318-19 Chapter 18 / ACI 352R).
+
+    Units
+    -----
+    Lengths / dimensions : mm
+    Areas               : mm²
+    Stresses (fc, fy)   : MPa  (= N/mm²)
+    """
+    # --- Frame type --------------------------------------------------------
+    ductility: str = "intermediate"
+    """'intermediate' → IMF (φ=0.75, Mn);  'high' → SMF (φ=0.85, Mpr×1.25)"""
+
+    # --- Materials ---------------------------------------------------------
+    fc: float = 25.0    # MPa – concrete compressive strength
+    fy: float = 400.0   # MPa – longitudinal rebar yield strength
+    lambda_: float = 1.0  # 1.0 for normal-weight concrete
+
+    # --- Column cross-section (in the loading direction) -------------------
+    b_col: float = 500.0   # mm – column width  (perpendicular to loading)
+    h_col: float = 500.0   # mm – column depth  (in loading direction) = joint depth h
+    b_col_perp: float = 500.0  # mm – column width in the perpendicular direction
+
+    # --- Column clear heights ----------------------------------------------
+    h_col_top: float = 3000.0    # mm – clear height of column above joint
+    h_col_bottom: float = 3000.0  # mm – clear height of column below joint
+
+    # --- Beam in + direction (right / above) --------------------------------
+    b_beam_plus: float = 300.0   # mm
+    h_beam_plus: float = 500.0   # mm – total depth
+    d_beam_plus_top: float = 440.0  # mm – effective depth for top steel
+    d_beam_plus_bot: float = 440.0  # mm – effective depth for bottom steel
+    as_beam_plus_top: float = 1500.0  # mm²
+    as_beam_plus_bot: float = 800.0   # mm²
+    l_beam_plus: float = 5000.0   # mm – beam clear span (for continuity check)
+
+    # --- Beam in − direction (left / below) ---------------------------------
+    b_beam_minus: float = 300.0
+    h_beam_minus: float = 500.0
+    d_beam_minus_top: float = 440.0
+    d_beam_minus_bot: float = 440.0
+    as_beam_minus_top: float = 1500.0
+    as_beam_minus_bot: float = 800.0
+    l_beam_minus: float = 5000.0  # mm – beam clear span (for continuity check)
+
+    # --- Transverse beams for confinement check ----------------------------
+    # Provide the widths of beams framing into the joint in the direction
+    # *perpendicular* to the one being investigated.
+    # ACI 318-19 §18.8.4.1: joint is confined if transverse beams on all four
+    # faces each have width ≥ 3/4 × column width in that direction.
+    # Supply [] if there are no transverse beams on that face.
+    transverse_beam_widths_face1: list = field(default_factory=list)  # e.g. [300.0]
+    transverse_beam_widths_face2: list = field(default_factory=list)  # opposite face
+
+    # --- Override flags (None → computed automatically) --------------------
+    column_continuous_override: Optional[bool] = None
+    beam_continuous_override: Optional[bool] = None
+    confined_override: Optional[bool] = None
+
+    # --- User-editable alpha table (None → use DEFAULT_ALPHA_TABLE) --------
+    alpha_table: Optional[dict] = None
+
+
+@dataclass
+class JointShearResult:
+    """
+    Full output of joint_shear_check().   All forces in N, moments in N·mm,
+    areas in mm², stresses in MPa.  Helper properties return kN / kN·m.
+    """
+    # --- Geometry ----------------------------------------------------------
+    b_e: float = 0.0     # mm – effective joint width
+    a_j: float = 0.0     # mm² – effective joint area
+
+    # --- Status flags ------------------------------------------------------
+    column_continuous: bool = False
+    beam_continuous: bool = False
+    confined: bool = False
+    alpha: float = 0.0
+    phi: float = 0.75
+    ductility: str = "intermediate"
+
+    # --- Beam moments ------------------------------------------------------
+    mn_plus_top: float = 0.0   # N·mm
+    mn_plus_bot: float = 0.0
+    mn_minus_top: float = 0.0
+    mn_minus_bot: float = 0.0
+
+    # --- Shear forces (N) --------------------------------------------------
+    t1: float = 0.0       # N – tension couple 1
+    t2: float = 0.0       # N – tension couple 2
+    v_col: float = 0.0    # N – column shear
+    v_u: float = 0.0      # N – design joint shear
+    v_n: float = 0.0      # N – nominal joint shear capacity
+    phi_v_n: float = 0.0  # N – design joint shear capacity
+
+    # --- Result ------------------------------------------------------------
+    ratio: float = 0.0
+    passed: bool = False
+
+    # --- kN convenience properties -----------------------------------------
+    @property
+    def t1_kn(self): return self.t1 / 1000
+    @property
+    def t2_kn(self): return self.t2 / 1000
+    @property
+    def v_col_kn(self): return self.v_col / 1000
+    @property
+    def v_u_kn(self): return self.v_u / 1000
+    @property
+    def v_n_kn(self): return self.v_n / 1000
+    @property
+    def phi_v_n_kn(self): return self.phi_v_n / 1000
+
+    def summary(self) -> str:
+        lines = [
+            "=" * 62,
+            "  ACI 318-19 §18.8  —  Joint Shear Check Summary",
+            "=" * 62,
+            f"  Ductility level           : {self.ductility.capitalize()}",
+            f"  Column continuous         : {self.column_continuous}",
+            f"  Beam continuous           : {self.beam_continuous}",
+            f"  Confined                  : {self.confined}",
+            "-" * 62,
+            f"  Effective width  b_e      : {self.b_e:.1f} mm",
+            f"  Effective area   A_j      : {self.a_j:.0f} mm²",
+            f"  Alpha  (Table 18.8.4.3)  : {self.alpha}",
+            f"  φ                         : {self.phi}",
+            "-" * 62,
+            f"  Mn+ top   (beam +, top)  : {self.mn_plus_top/1e6:.2f} kN·m",
+            f"  Mn+ bot   (beam +, bot)  : {self.mn_plus_bot/1e6:.2f} kN·m",
+            f"  Mn- top   (beam -, top)  : {self.mn_minus_top/1e6:.2f} kN·m",
+            f"  Mn- bot   (beam -, bot)  : {self.mn_minus_bot/1e6:.2f} kN·m",
+            "-" * 62,
+            f"  T1   (tension couple 1)  : {self.t1_kn:.2f} kN",
+            f"  T2   (tension couple 2)  : {self.t2_kn:.2f} kN",
+            f"  V_col (column shear)     : {self.v_col_kn:.2f} kN",
+            f"  V_u   (joint shear)      : {self.v_u_kn:.2f} kN",
+            "-" * 62,
+            f"  V_n   (nominal capacity) : {self.v_n_kn:.2f} kN",
+            f"  φV_n  (design capacity)  : {self.phi_v_n_kn:.2f} kN",
+            f"  Ratio = V_u / φV_n       : {self.ratio:.3f}",
+            f"  Status                   : {'✓ PASSED' if self.passed else '✗ FAILED'}",
+            "=" * 62,
+        ]
+        return "\n".join(lines)
+
+
+# ---------------------------------------------------------------------------
+# Helper: confinement check
+# ---------------------------------------------------------------------------
+
+def get_joint_confinement(
+    transverse_beam_widths_face1: list,
+    transverse_beam_widths_face2: list,
+    b_col_perp: float,
+    confinement_ratio: float = 0.75,
+) -> bool:
+    """
+    Return True if the joint is "confined" in the perpendicular direction.
+
+    ACI 318-19 §18.8.4.1: a joint face is considered braced if at least one
+    transverse beam with width ≥ ``confinement_ratio`` × ``b_col_perp``
+    frames into that face.  Both opposite faces must be braced for confinement.
+
+    Parameters
+    ----------
+    transverse_beam_widths_face1 : list of float
+        Widths (mm) of transverse beams on face 1 (one side).
+    transverse_beam_widths_face2 : list of float
+        Widths (mm) of transverse beams on face 2 (opposite side).
+    b_col_perp : float
+        Column width (mm) in the direction perpendicular to loading.
+    confinement_ratio : float
+        Minimum required beam-width / column-width ratio (default 0.75).
+    """
+    min_width = confinement_ratio * b_col_perp
+
+    def _face_ok(widths):
+        return bool(widths) and any(w >= min_width for w in widths)
+
+    return _face_ok(transverse_beam_widths_face1) and _face_ok(transverse_beam_widths_face2)
+
+
+# ---------------------------------------------------------------------------
+# Main orchestrator
+# ---------------------------------------------------------------------------
+
+def joint_shear_check(
+    inp: JointShearInputs,
+    alpha_table: Optional[dict] = None,
+) -> JointShearResult:
+    """
+    Perform a complete ACI 318-19 §18.8 joint shear check.
+
+    Parameters
+    ----------
+    inp : JointShearInputs
+        All geometric, material, and reinforcement data.
+    alpha_table : dict, optional
+        Override the alpha-coefficient lookup table. Keys must be tuples
+        ``(column_continuous: bool, beam_continuous: bool, confined: bool)``.
+        If *None*, falls back to ``inp.alpha_table``, then ``DEFAULT_ALPHA_TABLE``.
+
+    Returns
+    -------
+    JointShearResult
+        Complete set of intermediate and final values.
+    """
+    res = JointShearResult()
+    res.ductility = inp.ductility.lower()
+
+    # ------------------------------------------------------------------ φ
+    res.phi = PHI_JOINT_SHEAR.get(res.ductility, 0.75)
+
+    # ------------------------------------------------------------------ alpha table
+    table = alpha_table or inp.alpha_table or DEFAULT_ALPHA_TABLE
+
+    # ------------------------------------------------------------------ Step 1: A_j
+    # Effective beam width = average of the two beam widths (ACI 352R)
+    b_beam_avg = (inp.b_beam_plus + inp.b_beam_minus) / 2.0
+
+    # Distance from beam face to column edge (each side):
+    #   x = (b_col − b_beam) / 2   (assuming beam is centred on column)
+    x_plus  = (inp.b_col - inp.b_beam_plus)  / 2.0
+    x_minus = (inp.b_col - inp.b_beam_minus) / 2.0
+    x_avg   = (x_plus + x_minus) / 2.0
+
+    h = inp.h_col  # joint depth = column depth in loading direction
+
+    b_e_candidates = [
+        b_beam_avg + h,           # ACI 318-19 §18.8.4.4 (a)
+        b_beam_avg + 2 * x_avg,  # ACI 318-19 §18.8.4.4 (b)
+        inp.b_col_perp,           # ACI 318-19 §18.8.4.4 (c)
+    ]
+    res.b_e = min(b_e_candidates)
+    res.a_j = res.b_e * h
+
+    # ------------------------------------------------------------------ Step 2: continuity & confinement
+    # Column continuity (axis being investigated):
+    #   column top clear height ≥ column depth in that direction
+    if inp.column_continuous_override is not None:
+        res.column_continuous = inp.column_continuous_override
+    else:
+        res.column_continuous = (inp.h_col_top >= inp.h_col)
+
+    # Beam continuity:
+    #   each beam's clear span beyond the joint face > depth of the opposite beam
+    if inp.beam_continuous_override is not None:
+        res.beam_continuous = inp.beam_continuous_override
+    else:
+        plus_ok  = (inp.l_beam_plus  - inp.h_col / 2) > inp.h_beam_minus
+        minus_ok = (inp.l_beam_minus - inp.h_col / 2) > inp.h_beam_plus
+        res.beam_continuous = plus_ok and minus_ok
+
+    # Confinement:
+    if inp.confined_override is not None:
+        res.confined = inp.confined_override
+    else:
+        res.confined = get_joint_confinement(
+            transverse_beam_widths_face1=inp.transverse_beam_widths_face1,
+            transverse_beam_widths_face2=inp.transverse_beam_widths_face2,
+            b_col_perp=inp.b_col_perp,
+        )
+
+    # ------------------------------------------------------------------ Step 3: V_n
+    key = (res.column_continuous, res.beam_continuous, res.confined)
+    res.alpha = table[key]
+
+    res.v_n = res.alpha * inp.lambda_ * math.sqrt(inp.fc) * res.a_j  # N
+    res.phi_v_n = res.phi * res.v_n
+
+    # ------------------------------------------------------------------ Step 4: V_u
+    # Beam moments (Mn for IMF, Mpr for SMF)
+    res.mn_plus_top  = get_beam_section_mpr(
+        as_=inp.as_beam_plus_top,  d=inp.d_beam_plus_top,
+        fy=inp.fy, fc=inp.fc, width=inp.b_beam_plus, ductility=inp.ductility)
+    res.mn_plus_bot  = get_beam_section_mpr(
+        as_=inp.as_beam_plus_bot,  d=inp.d_beam_plus_bot,
+        fy=inp.fy, fc=inp.fc, width=inp.b_beam_plus, ductility=inp.ductility)
+    res.mn_minus_top = get_beam_section_mpr(
+        as_=inp.as_beam_minus_top, d=inp.d_beam_minus_top,
+        fy=inp.fy, fc=inp.fc, width=inp.b_beam_minus, ductility=inp.ductility)
+    res.mn_minus_bot = get_beam_section_mpr(
+        as_=inp.as_beam_minus_bot, d=inp.d_beam_minus_bot,
+        fy=inp.fy, fc=inp.fc, width=inp.b_beam_minus, ductility=inp.ductility)
+
+    # Tension forces T1, T2 (N)
+    # get_joint_shear_vu_due_to_beams_mn_or_mpr already applies φ=1.25 for high ductility
+    res.t1 = get_joint_shear_vu_due_to_beams_mn_or_mpr(
+        axis_plus_as_top=inp.as_beam_plus_top,
+        axis_plus_as_bot=inp.as_beam_plus_bot,
+        axis_minus_as_top=inp.as_beam_minus_top,
+        axis_minus_as_bot=inp.as_beam_minus_bot,
+        ductility=inp.ductility,
+        fy=inp.fy,
+    )
+    # T2 is the reverse loading direction (swap plus/minus)
+    res.t2 = get_joint_shear_vu_due_to_beams_mn_or_mpr(
+        axis_plus_as_top=inp.as_beam_minus_top,
+        axis_plus_as_bot=inp.as_beam_minus_bot,
+        axis_minus_as_top=inp.as_beam_plus_top,
+        axis_minus_as_bot=inp.as_beam_plus_bot,
+        ductility=inp.ductility,
+        fy=inp.fy,
+    )
+
+    # Column shear V_col (N)
+    res.v_col = get_vu_column_due_to_beams_mn_or_mpr(
+        axis_plus_mn_top=res.mn_plus_top,
+        axis_plus_mn_bot=res.mn_plus_bot,
+        axis_minus_mn_top=res.mn_minus_top,
+        axis_minus_mn_bot=res.mn_minus_bot,
+        h_column_bot=inp.h_col_bottom,
+        h_column_top=inp.h_col_top,
+    )
+
+    # Design joint shear
+    res.v_u = max(res.t1, res.t2) - res.v_col
+
+    # ------------------------------------------------------------------ Step 5: Ratio
+    res.ratio = res.v_u / res.phi_v_n
+    res.passed = res.ratio <= 1.0
+
+    return res
+
 
 def get_beam_continuity(
                         beams_in_axis_plus_dimensions: list,
