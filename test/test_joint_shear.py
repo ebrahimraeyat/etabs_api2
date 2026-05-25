@@ -518,3 +518,139 @@ class TestEdgeCases:
         r = joint_shear_check(inp)
         np.testing.assert_allclose(r.phi, 0.85)
         np.testing.assert_allclose(r.alpha, 1.7)
+
+
+# ============================================================================
+# Tests for _merge_etabs_ratios
+# ============================================================================
+
+class TestMergeEtabsRatios:
+    """Tests for JointShearChecker._merge_etabs_ratios."""
+
+    def _make_checker(self, joint_table_df=None, table_key=None):
+        """Return a JointShearChecker with a mocked etabs.database."""
+        etabs = MagicMock()
+        etabs.SapModel = MagicMock()
+
+        def _table_name_that_containe(name):
+            return table_key  # None means table not found
+
+        etabs.database.table_name_that_containe.side_effect = _table_name_that_containe
+        etabs.database.read.return_value = joint_table_df
+
+        checker = JointShearChecker.__new__(JointShearChecker)
+        checker.etabs = etabs
+        checker.SapModel = etabs.SapModel
+        checker.ductility = "intermediate"
+        checker.lambda_ = 1.0
+        checker.alpha_table = DEFAULT_ALPHA_TABLE
+        checker.cover_mm = 40.0
+        checker._section_dims_cache = {}
+        checker._fc_cache = {}
+        checker._fy_cache = {}
+        return checker
+
+    def _base_df(self):
+        """Minimal per-direction dataframe as produced by _build_dataframe."""
+        return pd.DataFrame([
+            {"Story": "Story1", "Column": "C1", "Direction": "Major", "Ratio": 0.5, "Status": "OK"},
+            {"Story": "Story1", "Column": "C1", "Direction": "Minor", "Ratio": 0.3, "Status": "OK"},
+            {"Story": "Story2", "Column": "C2", "Direction": "Major", "Ratio": 0.8, "Status": "NG"},
+            {"Story": "Story2", "Column": "C2", "Direction": "Minor", "Ratio": 0.6, "Status": "OK"},
+        ])
+
+    # ------------------------------------------------------------------
+    # Happy path — wide format (JSMajRatio / JSMinRatio)
+    # ------------------------------------------------------------------
+
+    def test_wide_format_js_bc_merged_correctly(self):
+        """JSMajRatio/JSMinRatio and BCMajRatio/BCMinRatio are reshaped and merged."""
+        etabs_table = pd.DataFrame([
+            {"Story": "Story1", "Label": "C1", "JSMajRatio": "0.52", "JSMinRatio": "0.31",
+             "BCMajRatio": "0.11", "BCMinRatio": "0.09"},
+            {"Story": "Story2", "Label": "C2", "JSMajRatio": "0.79", "JSMinRatio": "0.61",
+             "BCMajRatio": "0.22", "BCMinRatio": "0.18"},
+        ])
+        checker = self._make_checker(etabs_table, table_key="Concrete Joint Design Summary - ACI 318-19")
+        result = checker._merge_etabs_ratios(self._base_df())
+
+        assert "Ratio_JS (ETABS)" in result.columns
+        assert "Ratio_BC (ETABS)" in result.columns
+
+        maj_c1 = result[(result["Column"] == "C1") & (result["Direction"] == "Major")]["Ratio_JS (ETABS)"].iloc[0]
+        min_c1 = result[(result["Column"] == "C1") & (result["Direction"] == "Minor")]["Ratio_JS (ETABS)"].iloc[0]
+        maj_c2 = result[(result["Column"] == "C2") & (result["Direction"] == "Major")]["Ratio_JS (ETABS)"].iloc[0]
+
+        assert float(maj_c1) == pytest.approx(0.52)
+        assert float(min_c1) == pytest.approx(0.31)
+        assert float(maj_c2) == pytest.approx(0.79)
+
+        bc_maj_c1 = result[(result["Column"] == "C1") & (result["Direction"] == "Major")]["Ratio_BC (ETABS)"].iloc[0]
+        assert float(bc_maj_c1) == pytest.approx(0.11)
+
+    def test_missing_row_fills_na(self):
+        """Columns not in ETABS table should get 'N/A'."""
+        etabs_table = pd.DataFrame([
+            {"Story": "Story1", "Label": "C1", "JSMajRatio": "0.52", "JSMinRatio": "0.31",
+             "BCMajRatio": "0.11", "BCMinRatio": "0.09"},
+            # C2 is intentionally absent
+        ])
+        checker = self._make_checker(etabs_table, table_key="some_key")
+        result = checker._merge_etabs_ratios(self._base_df())
+
+        c2_major = result[(result["Column"] == "C2") & (result["Direction"] == "Major")]
+        assert c2_major["Ratio_JS (ETABS)"].iloc[0] == "N/A"
+
+    # ------------------------------------------------------------------
+    # Table not found / empty
+    # ------------------------------------------------------------------
+
+    def test_table_not_found_returns_na(self):
+        """If the table_name_that_containe returns None, columns should be N/A."""
+        checker = self._make_checker(joint_table_df=None, table_key=None)
+        result = checker._merge_etabs_ratios(self._base_df())
+
+        assert (result["Ratio_JS (ETABS)"] == "N/A").all()
+        assert (result["Ratio_BC (ETABS)"] == "N/A").all()
+
+    def test_empty_etabs_table_returns_na(self):
+        checker = self._make_checker(
+            joint_table_df=pd.DataFrame(),
+            table_key="Concrete Joint Design Summary",
+        )
+        result = checker._merge_etabs_ratios(self._base_df())
+
+        assert (result["Ratio_JS (ETABS)"] == "N/A").all()
+
+    def test_database_exception_returns_na(self):
+        """Any exception during table read should not crash — returns N/A."""
+        checker = self._make_checker(table_key="whatever")
+        checker.etabs.database.read.side_effect = RuntimeError("DB error")
+        result = checker._merge_etabs_ratios(self._base_df())
+
+        assert (result["Ratio_JS (ETABS)"] == "N/A").all()
+
+    # ------------------------------------------------------------------
+    # Column order preserved
+    # ------------------------------------------------------------------
+
+    def test_column_order_preserved(self):
+        """Ratio_JS and Ratio_BC columns appear before Status."""
+        etabs_table = pd.DataFrame([
+            {"Story": "Story1", "Label": "C1",
+             "JSMajRatio": "0.5", "JSMinRatio": "0.3",
+             "BCMajRatio": "0.1", "BCMinRatio": "0.1"},
+        ])
+        # Build df with all expected columns
+        base = self._base_df()
+        base["b_e_mm"] = 400.0
+        base["A_j_cm2"] = 160.0
+        base["Ratio"] = 0.5
+        checker = self._make_checker(etabs_table, table_key="key")
+        result = checker._merge_etabs_ratios(base)
+
+        cols = list(result.columns)
+        ratio_idx    = cols.index("Ratio")
+        ratio_js_idx = cols.index("Ratio_JS (ETABS)")
+        status_idx   = cols.index("Status")
+        assert ratio_idx < ratio_js_idx < status_idx

@@ -144,6 +144,11 @@ class EtabsModel:
             self.func = Func(self)
             self.pier = Pier(self)
             self.shearwall = ShearWall(self)
+            try:
+                from .controls_input import ControlsInput
+                self.controls_input = ControlsInput(self)
+            except Exception:
+                self.controls_input = None
             self.set_special_values_according_to_software_and_version()
             self.etabs_pywinauto = None
     

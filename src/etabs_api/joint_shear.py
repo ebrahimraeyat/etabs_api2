@@ -24,6 +24,7 @@ Typical usage
 
 from __future__ import annotations
 
+import json
 import logging
 import math
 import warnings
@@ -254,7 +255,9 @@ class JointShearChecker:
                 if result_row is not None:
                     rows.append(result_row)
 
-        return self._build_dataframe(rows)
+        df = self._build_dataframe(rows)
+        df = self._merge_etabs_ratios(df)
+        return df
 
     # ------------------------------------------------------------------
     # Joint check for one axis
@@ -389,6 +392,42 @@ class JointShearChecker:
         result: JointShearResult = joint_shear_check(inp)
         direction = "Major" if axis == 2 else "Minor"
 
+        # ── geometry for plan-view drawing ───────────────────────────
+        # Column local-2 angle: angle of local-2 axis measured from global +X
+        # (ETABS returns it as degrees; 0° means local-2 points along +X)
+        try:
+            col_local2_angle_deg = float(
+                self.SapModel.FrameObj.GetLocalAxes(col_name)[0]
+            )
+        except Exception:
+            col_local2_angle_deg = 0.0
+
+        geom_beams: List[dict] = []
+        for side, beam_list in [
+            ("plus", beams_plus),
+            ("minus", beams_minus),
+            ("transverse", beams_transverse),
+        ]:
+            for b in beam_list:
+                angle = self._beam_angle_from_joint(b, joint_pt, beam_conn_df, pt_xyz)
+                sec_name = self._get_section_name(b)
+                dims = sec_dims_table.get(sec_name)
+                geom_beams.append({
+                    "name": b,
+                    "angle_deg": round(angle, 2),
+                    "width": dims.b if dims else 300.0,
+                    "height": dims.h if dims else 500.0,
+                    "side": side,
+                })
+
+        geometry = json.dumps({
+            "col_b": col_dims.b,
+            "col_h": col_dims.h,
+            "col_local2_angle_deg": round(col_local2_angle_deg, 3),
+            "direction": direction,
+            "beams": geom_beams,
+        })
+
         return {
             "Story": story,
             "Column": col_label,
@@ -408,6 +447,8 @@ class JointShearChecker:
             "V_u_kN": round(result.v_u_kn, 2),
             "Ratio": round(result.ratio, 3),
             "Status": "OK" if result.passed else "NG",
+            "__detail__": result.summary(),
+            "__geometry__": geometry,
         }
 
     # ------------------------------------------------------------------
@@ -704,6 +745,31 @@ class JointShearChecker:
         row = beam_conn_df.loc[mask].iloc[0]
         return row["UniquePtJ"] == joint_pt
 
+    def _beam_angle_from_joint(
+        self,
+        beam_name: str,
+        joint_pt: str,
+        beam_conn_df: pd.DataFrame,
+        pt_xyz: dict,
+    ) -> float:
+        """
+        Return the angle (degrees, 0–360) from the joint point to the far end
+        of ``beam_name`` in the horizontal plane.
+        """
+        mask = beam_conn_df["UniqueName"] == beam_name
+        if not mask.any():
+            return 0.0
+        row = beam_conn_df.loc[mask].iloc[0]
+        pt_i, pt_j = row["UniquePtI"], row["UniquePtJ"]
+        xi, yi, _ = pt_xyz[pt_i]
+        xj, yj, _ = pt_xyz[pt_j]
+        # vector FROM joint TO far end
+        if pt_i == joint_pt:
+            dx, dy = xj - xi, yj - yi
+        else:
+            dx, dy = xi - xj, yi - yj
+        return math.degrees(math.atan2(dy, dx)) % 360
+
     def _controlling_beam(
         self, beam_names: List[str], sec_dims_table: Dict[str, _SectionDims]
     ) -> str:
@@ -734,6 +800,138 @@ class JointShearChecker:
             "alpha", "phi",
             "V_n_kN", "phi_Vn_kN",
             "T1_kN", "T2_kN", "V_col_kN", "V_u_kN",
-            "Ratio", "Status",
+            "Ratio", "Ratio (ETABS)", "Status",
+            "__detail__", "__geometry__",
+        ]
+        return df[[c for c in col_order if c in df.columns]]
+
+    def _merge_etabs_ratios(self, df: pd.DataFrame) -> pd.DataFrame:
+        """
+        Best-effort: read 'Concrete Joint Design Summary' from ETABS and merge
+        the joint shear (JS) and beam-column (BC) ratios into the dataframe.
+
+        ETABS tables store Major and Minor ratios as **separate columns** on a
+        single row per column (e.g. ``JSMajRatio``, ``JSMinRatio``).  This
+        method reshapes that wide format into long format so it can be joined
+        with our per-direction dataframe.
+
+        Falls back gracefully — returns df unchanged if the table is unavailable.
+        """
+        try:
+            # Try known table names (varies by version and code)
+            table_key = self.etabs.database.table_name_that_containe("Concrete Joint Design Summary")
+            if table_key is None:
+                logger.info("ETABS joint design summary table not found.")
+                df["Ratio_JS (ETABS)"] = "N/A"
+                df["Ratio_BC (ETABS)"] = "N/A"
+                return df
+
+            etabs_df = self.etabs.database.read(table_key, to_dataframe=True)
+            if etabs_df is None or etabs_df.empty:
+                df["Ratio_JS (ETABS)"] = "N/A"
+                df["Ratio_BC (ETABS)"] = "N/A"
+                return df
+
+            cols_lower = {c.lower(): c for c in etabs_df.columns}
+            logger.debug("ETABS joint summary columns: %s", list(etabs_df.columns))
+
+            # --- find Story and Column label columns -----------------------
+            story_orig = cols_lower.get("story")
+            label_orig = next(
+                (cols_lower[k] for k in ("label", "column", "frame") if k in cols_lower),
+                None,
+            )
+            if story_orig is None or label_orig is None:
+                logger.warning("Cannot identify Story/Label columns in ETABS joint table.")
+                df["Ratio_JS (ETABS)"] = "N/A"
+                df["Ratio_BC (ETABS)"] = "N/A"
+                return df
+
+            etabs_df = etabs_df.rename(columns={story_orig: "Story", label_orig: "Column"})
+
+            # --- detect JS / BC ratio columns ------------------------------
+            # Handles any of: JSMajRatio, JSMajorRatio, JS_Maj_Ratio, etc.
+            def _find_col(etabs_cols, *keywords):
+                """Return first column name whose lower-case contains ALL keywords."""
+                lower_map = {c.lower(): c for c in etabs_cols}
+                for c_low, c_orig in lower_map.items():
+                    if all(kw in c_low for kw in keywords):
+                        return c_orig
+                return None
+
+            js_maj = _find_col(etabs_df.columns, "js", "maj")
+            js_min = _find_col(etabs_df.columns, "js", "min")
+            bc_maj = _find_col(etabs_df.columns, "bc", "maj")
+            bc_min = _find_col(etabs_df.columns, "bc", "min")
+
+            # Fall back: look for generic "ratio" columns if the specific ones
+            # aren't found (some older ETABS versions use DCRatio / Ratio)
+            if js_maj is None and js_min is None:
+                # Wide format with a single direction column
+                ratio_col = _find_col(etabs_df.columns, "ratio") or _find_col(etabs_df.columns, "dcr")
+                dir_col   = _find_col(etabs_df.columns, "dir") or _find_col(etabs_df.columns, "major") or _find_col(etabs_df.columns, "minor")
+                if ratio_col:
+                    if dir_col:
+                        def _norm_dir(v):
+                            v = str(v).lower()
+                            return "Major" if ("major" in v or "2" in v) else "Minor"
+                        etabs_df["Direction"] = etabs_df[dir_col].apply(_norm_dir)
+                        etabs_sub = etabs_df[["Story", "Column", "Direction", ratio_col]].rename(
+                            columns={ratio_col: "Ratio_JS (ETABS)"}
+                        )
+                        df = df.merge(etabs_sub, on=["Story", "Column", "Direction"], how="left")
+                    else:
+                        etabs_sub = etabs_df[["Story", "Column", ratio_col]].rename(
+                            columns={ratio_col: "Ratio_JS (ETABS)"}
+                        )
+                        df = df.merge(etabs_sub, on=["Story", "Column"], how="left")
+                    df["Ratio_JS (ETABS)"] = df["Ratio_JS (ETABS)"].fillna("N/A")
+                    df["Ratio_BC (ETABS)"] = "N/A"
+                    return df
+
+            # --- reshape wide → long (one row per column × direction) ------
+            key_cols = ["Story", "Column"]
+            long_rows = []
+            for _, row in etabs_df.iterrows():
+                base = {k: row[k] for k in key_cols}
+                for direction, js_c, bc_c in (
+                    ("Major", js_maj, bc_maj),
+                    ("Minor", js_min, bc_min),
+                ):
+                    r = {**base, "Direction": direction}
+                    r["Ratio_JS (ETABS)"] = row[js_c] if js_c else "N/A"
+                    r["Ratio_BC (ETABS)"] = row[bc_c] if bc_c else "N/A"
+                    long_rows.append(r)
+
+            long_df = pd.DataFrame(long_rows)
+
+            # Convert numeric where possible
+            for rc in ("Ratio_JS (ETABS)", "Ratio_BC (ETABS)"):
+                long_df[rc] = pd.to_numeric(long_df[rc], errors="coerce").fillna(long_df[rc])
+
+            # Drop any existing conflicting columns before merge
+            for rc in ("Ratio_JS (ETABS)", "Ratio_BC (ETABS)"):
+                if rc in df.columns:
+                    df = df.drop(columns=[rc])
+
+            df = df.merge(long_df, on=["Story", "Column", "Direction"], how="left")
+            df["Ratio_JS (ETABS)"] = df["Ratio_JS (ETABS)"].fillna("N/A")
+            df["Ratio_BC (ETABS)"] = df["Ratio_BC (ETABS)"].fillna("N/A")
+
+        except Exception as exc:
+            logger.warning("Could not read ETABS joint summary table: %s", exc)
+            df["Ratio_JS (ETABS)"] = "N/A"
+            df["Ratio_BC (ETABS)"] = "N/A"
+
+        # Re-apply column order
+        col_order = [
+            "Story", "Column", "Direction",
+            "b_e_mm", "A_j_cm2",
+            "Col_Cont", "Beam_Cont", "Confined",
+            "alpha", "phi",
+            "V_n_kN", "phi_Vn_kN",
+            "T1_kN", "T2_kN", "V_col_kN", "V_u_kN",
+            "Ratio", "Ratio_JS (ETABS)", "Ratio_BC (ETABS)", "Status",
+            "__detail__", "__geometry__",
         ]
         return df[[c for c in col_order if c in df.columns]]
