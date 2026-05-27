@@ -21,12 +21,12 @@ from etabs_api.report.data_extractor import FrameInfo
 
 
 # ── Colours ──────────────────────────────────────────────────────────────
-BEAM_COLOR = "#334155"
-BEAM_WIDTH = 1.4
-COL_COLOR = "#1e3a5f"
-COL_MARKER = 6
+BEAM_COLOR = "#334155"        # slate-700
+BEAM_WIDTH = 1.6
+COL_COLOR = "#1e3a5f"         # dark navy
+COL_MARKER = 8                # marker size in points
 LABEL_COLOR = "#1a1a1a"
-LABEL_SIZE = 5.0
+LABEL_SIZE = 7.0              # increased from 5.0 for legibility
 TITLE_SIZE = 10
 BG_COLOR = "white"
 GRID_ALPHA = 0.1
@@ -42,8 +42,11 @@ def render_story_plan(
     Parameters
     ----------
     frames : sequence of FrameInfo
+        Beams and columns for the story.
     story_name : str
+        Story name for the plot title.
     dpi : int
+        Output resolution.
 
     Returns
     -------
@@ -64,6 +67,7 @@ def render_story_plan(
     beams = [f for f in frames if f.frame_type == "beam"]
     columns = [f for f in frames if f.frame_type == "column"]
 
+    # ── Draw beams ────────────────────────────────────────────────────
     labelled_sections: set[tuple[float, float, str]] = set()
 
     for b in beams:
@@ -71,6 +75,7 @@ def render_story_plan(
             [b.x1, b.x2], [b.y1, b.y2],
             color=BEAM_COLOR, linewidth=BEAM_WIDTH, solid_capstyle="round",
         )
+        # Label at midpoint
         mx = (b.x1 + b.x2) / 2
         my = (b.y1 + b.y2) / 2
         angle = math.degrees(math.atan2(b.y2 - b.y1, b.x2 - b.x1))
@@ -79,6 +84,7 @@ def render_story_plan(
         elif angle < -90:
             angle += 180
 
+        # Avoid duplicate labels at nearly the same position
         key = (round(mx, 1), round(my, 1), b.section)
         if key not in labelled_sections:
             labelled_sections.add(key)
@@ -91,11 +97,14 @@ def render_story_plan(
                           ec="none", alpha=0.7),
             )
 
+    # ── Draw columns (markers only, no labels) ───────────────────────
     for c in columns:
         cx = (c.x1 + c.x2) / 2
         cy = (c.y1 + c.y2) / 2
-        ax.plot(cx, cy, "s", color=COL_COLOR, markersize=COL_MARKER, zorder=5)
+        ax.plot(cx, cy, "s", color=COL_COLOR, markersize=COL_MARKER,
+                zorder=5)
 
+    # ── Axis formatting ───────────────────────────────────────────────
     ax.grid(True, alpha=GRID_ALPHA, linestyle="--")
     ax.set_xlabel("X (m)", fontsize=8)
     ax.set_ylabel("Y (m)", fontsize=8)
@@ -108,6 +117,7 @@ def render_story_plan(
 
 
 def _fig_to_bytes(fig, dpi: int) -> bytes:
+    """Serialize a matplotlib figure to PNG bytes."""
     buf = io.BytesIO()
     fig.savefig(buf, format="png", dpi=dpi, bbox_inches="tight",
                 transparent=False, facecolor="white")

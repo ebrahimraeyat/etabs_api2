@@ -43,7 +43,7 @@ class TestReportConfig:
         active = cfg.active_sections
         assert "drift" not in active
         assert "torsion" not in active
-        assert "project_info" in active
+        assert "model_settings" in active
 
     def test_serialization_roundtrip(self, tmp_path):
         from etabs_api.report.report_config import ReportConfig

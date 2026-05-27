@@ -47,7 +47,7 @@ class AreaInfo:
     unique_name: str
     label: str
     vertices: list[tuple[float, float]]
-    load_set: str
+    load_set: str            # group identifier (e.g. "Load Set 1")
 
 
 @dataclass
@@ -61,30 +61,50 @@ class LoadSetDef:
 class ReportData:
     """All data needed to generate the structural report."""
 
+    # ── Project / building info ───────────────────────────────────────
     project_name: str = ""
     location: str = ""
     stories: list[str] = field(default_factory=list)
     total_height: float = 0.0
-    building: Any = None
-    model_dir: Path | None = None
-    model_stem: str = ""
+    building: Any = None            # building.build.Building instance
+    model_dir: Path | None = None   # directory containing the .edb
+    model_stem: str = ""            # model filename without extension
 
+    # ── Load combinations ─────────────────────────────────────────────
     load_combinations: pd.DataFrame | None = None
+
+    # ── Story drift ───────────────────────────────────────────────────
     drift_data: pd.DataFrame | None = None
+
+    # ── Torsional irregularity ────────────────────────────────────────
     torsion_data: pd.DataFrame | None = None
+
+    # ── Story forces ──────────────────────────────────────────────────
     story_forces_data: list | None = None
     story_forces_fields: list | None = None
+
+    # ── Column PMM design ─────────────────────────────────────────────
     pmm_data: pd.DataFrame | None = None
+
+    # ── Joint shear check ─────────────────────────────────────────────
     joint_shear_data: pd.DataFrame | None = None
 
+    # ── Frame geometry per story ──────────────────────────────────────
     frame_data: dict[str, list[FrameInfo]] = field(default_factory=dict)
+
+    # ── Area load data per story ──────────────────────────────────────
     area_data: dict[str, list[AreaInfo]] = field(default_factory=dict)
     load_set_defs: dict[str, LoadSetDef] = field(default_factory=dict)
 
+    # ── Pre-rendered images (filled by parallel renderer) ─────────────
     story_plan_images: dict[str, bytes] = field(default_factory=dict)
     area_load_images: dict[str, bytes] = field(default_factory=dict)
 
+    # ── Model settings from JSON ──────────────────────────────────────
     model_settings: dict | None = None
+
+    # ── Design-active combination names (from ETABS design module) ────
+    design_combo_names: set | None = None
 
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -103,7 +123,7 @@ def extract_report_data(
     etabs : EtabsModel
         Connected ``etabs_obj.EtabsModel`` instance.
     building : Building, optional
-        Building object with seismic calculations.
+        ``civiltools.building.build.Building`` with seismic calcs.
     progress : callable(int, str), optional
         Progress callback ``(percent, message)``.
     """
@@ -119,6 +139,7 @@ def extract_report_data(
     except Exception:
         pass
 
+    # Resolve model directory for JSON table results
     try:
         model_file = Path(etabs.SapModel.GetModelFilename())
         data.model_dir = model_file.parent
@@ -126,33 +147,43 @@ def extract_report_data(
     except Exception:
         pass
 
+    # ── Model settings from JSON ──────────────────────────────────────
     _prog(1, "Reading model settings...")
     _extract_model_settings(data)
 
+    # ── Project / story info ──────────────────────────────────────────
     _prog(2, "Reading project info…")
     _extract_project_info(etabs, building, data)
 
+    # ── Load combinations ─────────────────────────────────────────────
     _prog(8, "Reading load combinations…")
     _extract_load_combinations(etabs, data)
 
+    # ── Story drift (JSON first, then API) ────────────────────────────
     _prog(15, "Reading story drifts…")
     _extract_drift(etabs, building, data)
 
+    # ── Torsion (JSON first, then API) ────────────────────────────────
     _prog(25, "Reading torsion data…")
     _extract_torsion(etabs, data)
 
+    # ── Story forces ──────────────────────────────────────────────────
     _prog(32, "Reading story forces…")
     _extract_story_forces(etabs, data)
 
+    # ── Column PMM (JSON first, then API) ─────────────────────────────
     _prog(40, "Reading column design results…")
     _extract_pmm(etabs, data)
 
+    # ── Joint shear (JSON only) ───────────────────────────────────────
     _prog(45, "Reading joint shear data…")
     _extract_joint_shear(data)
 
+    # ── Frame geometry ────────────────────────────────────────────────
     _prog(50, "Reading frame geometry…")
     _extract_frame_data(etabs, data)
 
+    # ── Area loads ────────────────────────────────────────────────────
     _prog(70, "Reading area loads…")
     _extract_area_data(etabs, data)
 
@@ -165,6 +196,7 @@ def extract_report_data(
 # ═══════════════════════════════════════════════════════════════════════════
 
 def _get_table_results_dir(data: ReportData) -> Path | None:
+    """Return the {ModelName}_table_results directory, or None."""
     if data.model_dir and data.model_stem:
         d = data.model_dir / f"{data.model_stem}_table_results"
         if d.is_dir():
@@ -173,6 +205,7 @@ def _get_table_results_dir(data: ReportData) -> Path | None:
 
 
 def _find_json_file(data: ReportData, *keywords: str) -> Path | None:
+    """Find a JSON file in the table_results dir matching ANY keyword."""
     tr = _get_table_results_dir(data)
     if tr is None:
         return None
@@ -184,14 +217,31 @@ def _find_json_file(data: ReportData, *keywords: str) -> Path | None:
     return None
 
 
+def _find_json_file_all(data: ReportData, *keywords: str) -> Path | None:
+    """Find a JSON file in the table_results dir matching ALL keywords."""
+    tr = _get_table_results_dir(data)
+    if tr is None:
+        return None
+    for f in sorted(tr.glob("*.json")):
+        name_lower = f.stem.lower()
+        if all(kw.lower() in name_lower for kw in keywords):
+            return f
+    return None
+
+
 def _load_json_table(filepath: Path) -> pd.DataFrame | None:
-    """Load a JSON table saved by result_widget (FreeCAD format)."""
+    """Load a JSON table saved by result_widget (FreeCAD format).
+
+    FreeCAD format: list of {row, col, text, color} dicts.
+    Row 0 = headers, row 1+ = data.
+    """
     try:
         raw = json.loads(filepath.read_text(encoding="utf-8"))
     except Exception:
         return None
 
     if not isinstance(raw, list) or not raw:
+        # Might be a dict (e.g. DataFrame.to_dict())
         if isinstance(raw, dict):
             try:
                 return pd.DataFrame(raw)
@@ -199,16 +249,21 @@ def _load_json_table(filepath: Path) -> pd.DataFrame | None:
                 return None
         return None
 
+    # Check if this is the flat {row,col,text,color} format
     if isinstance(raw[0], dict) and "row" in raw[0] and "col" in raw[0]:
+        # FreeCAD table format
         max_row = max(item["row"] for item in raw)
         max_col = max(item["col"] for item in raw)
+
         grid: dict[tuple[int, int], str] = {}
         for item in raw:
             grid[(item["row"], item["col"])] = item.get("text", "")
+
         headers = [grid.get((0, c), f"Col{c}") for c in range(max_col + 1)]
         rows = []
         for r in range(1, max_row + 1):
             rows.append([grid.get((r, c), "") for c in range(max_col + 1)])
+
         return pd.DataFrame(rows, columns=headers)
 
     return None
@@ -219,25 +274,48 @@ def _load_json_table(filepath: Path) -> pd.DataFrame | None:
 # ═══════════════════════════════════════════════════════════════════════════
 
 def _extract_model_settings(data: ReportData):
+    """Load model_settings.json from the table_results directory or model dir."""
+    candidates: list[Path] = []
+
+    # Primary location: table_results directory
     tr = _get_table_results_dir(data)
-    if tr is None:
-        return
-    settings_file = tr / f"{data.model_stem}_model_settings.json"
-    if not settings_file.exists():
-        candidates = list(tr.glob("*model_settings*.json"))
-        if candidates:
-            settings_file = candidates[0]
+    if tr is not None:
+        stem_file = tr / f"{data.model_stem}_model_settings.json"
+        if stem_file.exists():
+            candidates.append(stem_file)
         else:
-            return
-    try:
-        raw = json.loads(settings_file.read_text(encoding="utf-8"))
-        if isinstance(raw, dict):
-            data.model_settings = raw
-    except Exception as exc:
-        log.warning("Could not load model settings: %s", exc)
+            candidates.extend(tr.glob("*model_settings*.json"))
+
+    # Fallback: model directory itself
+    if data.model_dir:
+        candidates.extend(data.model_dir.glob("*model_settings*.json"))
+
+    # Remove duplicates while preserving order
+    seen: set[Path] = set()
+    unique_candidates = []
+    for c in candidates:
+        if c not in seen:
+            seen.add(c)
+            unique_candidates.append(c)
+
+    for settings_file in unique_candidates:
+        try:
+            raw = json.loads(settings_file.read_text(encoding="utf-8"))
+            if isinstance(raw, dict) and raw:
+                data.model_settings = raw
+                log.info("Loaded model settings from %s", settings_file.name)
+                return
+        except Exception as exc:
+            log.warning("Could not load model settings from %s: %s", settings_file.name, exc)
+
+    log.warning(
+        "model_settings.json not found. Searched: %s",
+        [str(c) for c in unique_candidates] or ["None"],
+    )
 
 
 def _extract_project_info(etabs, building, data: ReportData):
+    """Extract project name, stories, height."""
     try:
         data.project_name = etabs.SapModel.GetModelFilename() or "Untitled"
     except Exception:
@@ -247,6 +325,7 @@ def _extract_project_info(etabs, building, data: ReportData):
         data.location = getattr(building, "city", "")
         data.total_height = getattr(building, "height", 0.0)
 
+    # Story names
     try:
         story_table = etabs.database.read(
             "Story Definitions", to_dataframe=True,
@@ -266,20 +345,52 @@ def _extract_project_info(etabs, building, data: ReportData):
 
 
 def _extract_load_combinations(etabs, data: ReportData):
+    """Load combination table + design-active combination names."""
     try:
         data.load_combinations = etabs.load_combinations.get_table_of_load_combinations()
     except Exception as exc:
         log.warning("Could not read load combinations: %s", exc)
 
+    # Try to get which combinations are used in design
+    design_names: set[str] = set()
+    for design_module in ("DesignConcrete", "DesignSteel", "DesignAluminum", "DesignColdFormed"):
+        for method in ("GetComboStrength", "GetComboDeflection",
+                       "GetComboSeismic", "GetComboSpecial"):
+            try:
+                mdl = getattr(etabs.SapModel, design_module, None)
+                if mdl is None:
+                    continue
+                fn = getattr(mdl, method, None)
+                if fn is None:
+                    continue
+                result = fn()
+                # result is typically (number, names_tuple, ret_code)
+                if isinstance(result, (list, tuple)) and len(result) >= 2:
+                    names = result[1]
+                    if isinstance(names, (list, tuple)):
+                        design_names.update(str(n) for n in names if n)
+                elif isinstance(result, str) and result:
+                    design_names.add(result)
+            except Exception:
+                continue
+
+    if design_names:
+        data.design_combo_names = design_names
+        log.info("Found %d design-active combinations", len(design_names))
+
 
 def _extract_drift(etabs, building, data: ReportData):
+    """Story drift data — JSON first, then API fallback."""
+    # Try JSON
     jf = _find_json_file(data, "drift")
     if jf:
         df = _load_json_table(jf)
         if df is not None and not df.empty:
             data.drift_data = df
+            log.info("Loaded drift data from %s", jf.name)
             return
 
+    # API fallback
     try:
         no_story = len(data.stories) if data.stories else 5
         cdx = cdy = 4.0
@@ -301,11 +412,13 @@ def _extract_drift(etabs, building, data: ReportData):
 
 
 def _extract_torsion(etabs, data: ReportData):
+    """Torsional irregularity — JSON first, then API fallback."""
     jf = _find_json_file(data, "torsion")
     if jf:
         df = _load_json_table(jf)
         if df is not None and not df.empty:
             data.torsion_data = df
+            log.info("Loaded torsion data from %s", jf.name)
             return
 
     try:
@@ -317,6 +430,7 @@ def _extract_torsion(etabs, data: ReportData):
 
 
 def _extract_story_forces(etabs, data: ReportData):
+    """Story forces with percentages."""
     try:
         result = etabs.get_story_forces_with_percentages()
         if result:
@@ -326,11 +440,15 @@ def _extract_story_forces(etabs, data: ReportData):
 
 
 def _extract_pmm(etabs, data: ReportData):
-    jf = _find_json_file(data, "pmm", "column")
+    """Column PMM design results — JSON first, then API fallback."""
+    # NOTE: do NOT include 'column' as keyword — it would match columns_control.json
+    # which contains section names instead of PMM ratios.
+    jf = _find_json_file(data, "pmm")
     if jf:
         df = _load_json_table(jf)
         if df is not None and not df.empty:
             data.pmm_data = df
+            log.info("Loaded PMM data from %s", jf.name)
             return
 
     try:
@@ -342,14 +460,19 @@ def _extract_pmm(etabs, data: ReportData):
 
 
 def _extract_joint_shear(data: ReportData):
-    jf = _find_json_file(data, "joint", "shear")
+    """Joint shear check — JSON only (no live API equivalent)."""
+    # Require BOTH keywords in the filename to avoid accidentally picking
+    # up a dynamic_scale or other table that contains only one word.
+    jf = _find_json_file_all(data, "joint", "shear")
     if jf:
         df = _load_json_table(jf)
         if df is not None and not df.empty:
             data.joint_shear_data = df
+            log.info("Loaded joint shear data from %s", jf.name)
 
 
 def _extract_frame_data(etabs, data: ReportData):
+    """Beam / column coordinates and section names per story."""
     try:
         story_frames = etabs.frame_obj.get_beams_columns_on_stories()
     except Exception as exc:
@@ -381,6 +504,8 @@ def _extract_frame_data(etabs, data: ReportData):
 
 
 def _extract_area_data(etabs, data: ReportData):
+    """Area load sets, polygon vertices, and load grouping per story."""
+    # Step 1: get all shell uniform loads
     try:
         load_df = etabs.area.get_shell_uniform_loads()
     except Exception as exc:
@@ -390,6 +515,8 @@ def _extract_area_data(etabs, data: ReportData):
     if load_df is None or load_df.empty:
         return
 
+    # Step 2: group areas by their load signature to define load sets
+    # Signature = frozenset of (LoadPattern, Load) tuples per area
     area_signatures: dict[str, frozenset] = {}
     area_story: dict[str, str] = {}
     area_label: dict[str, str] = {}
@@ -403,6 +530,7 @@ def _extract_area_data(etabs, data: ReportData):
         area_story[uname] = grp["Story"].iloc[0]
         area_label[uname] = grp["Label"].iloc[0] if "Label" in grp.columns else str(uname)
 
+    # Map unique signatures to set names
     sig_to_set: dict[frozenset, str] = {}
     set_counter = 0
     for sig in sorted(set(area_signatures.values()), key=lambda s: sorted(s)):
@@ -414,13 +542,16 @@ def _extract_area_data(etabs, data: ReportData):
             loads={pat: val for pat, val in sorted(sig)},
         )
 
+    # Step 3: get polygon vertices for each area using COM
     for uname, sig in area_signatures.items():
         story = area_story[uname]
         label = area_label[uname]
         set_name = sig_to_set[sig]
+
         vertices = _get_area_vertices(etabs, uname)
         if not vertices:
             continue
+
         info = AreaInfo(
             unique_name=uname,
             label=label,
@@ -431,8 +562,11 @@ def _extract_area_data(etabs, data: ReportData):
 
 
 def _get_area_vertices(etabs, area_name: str) -> list[tuple[float, float]]:
+    """Get polygon vertices for an area object via COM."""
     try:
         result = etabs.SapModel.AreaObj.GetPoints(area_name)
+        # result = (NumberPoints, PointNames_tuple, ReturnCode)
+        num_pts = result[0]
         pt_names = result[1]
         vertices = []
         for pt in pt_names:

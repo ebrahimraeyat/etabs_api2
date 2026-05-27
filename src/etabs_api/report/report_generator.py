@@ -45,6 +45,25 @@ from etabs_api.report.data_extractor import (
 log = logging.getLogger(__name__)
 
 
+def _ensure_output_file_writable(path: Path, file_label: str) -> None:
+    """Raise a friendly error if an existing output file is locked/open."""
+    if not path.exists():
+        return
+    try:
+        with path.open("ab"):
+            pass
+    except PermissionError as exc:
+        raise PermissionError(
+            f"Cannot write {file_label} because the file is open or locked: {path}\n"
+            f"Please close it in Word/PDF viewer and try again."
+        ) from exc
+    except OSError as exc:
+        raise OSError(
+            f"Cannot access {file_label}: {path}\n"
+            f"Please close any application using it and try again."
+        ) from exc
+
+
 # ═══════════════════════════════════════════════════════════════════════════
 # Process-safe render wrappers (must be importable / picklable)
 # ═══════════════════════════════════════════════════════════════════════════
@@ -228,21 +247,27 @@ class ReportGenerator:
         )
         self.output_dir.mkdir(parents=True, exist_ok=True)
 
+        docx_out = self.output_dir / f"{stem}_report.docx"
+        pdf_out = self.output_dir / f"{stem}_report.pdf"
+
+        if fmt in ("docx", "both"):
+            _ensure_output_file_writable(docx_out, "to the Word report")
+        if fmt in ("pdf", "both"):
+            _ensure_output_file_writable(pdf_out, "to the PDF report")
+
         if fmt in ("docx", "both"):
             self._prog(70, "Writing Word document…")
             from etabs_api.report.docx_report import create_docx_report
-            out = self.output_dir / f"{stem}_report.docx"
-            create_docx_report(data, self.config, out)
-            docx_path = str(out)
+            create_docx_report(data, self.config, docx_out)
+            docx_path = str(docx_out)
             log.info("DOCX saved: %s", docx_path)
 
         if fmt in ("pdf", "both"):
             self._prog(85, "Writing PDF document…")
             try:
                 from etabs_api.report.pdf_report import create_pdf_report
-                out = self.output_dir / f"{stem}_report.pdf"
-                create_pdf_report(data, self.config, out)
-                pdf_path = str(out)
+                create_pdf_report(data, self.config, pdf_out)
+                pdf_path = str(pdf_out)
                 log.info("PDF saved: %s", pdf_path)
             except ImportError:
                 log.warning("pdf_report module not available — skipping PDF.")
