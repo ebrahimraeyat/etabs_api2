@@ -10,6 +10,37 @@ sys.path.insert(0, str(etabs_api_path))
 from shayesteh import etabs, open_etabs_file
 
 @open_etabs_file('shayesteh.EDB')
+def test_get_name_list_stories():
+    names = etabs.story.get_name_list()
+    assert len(names) > 0
+
+@open_etabs_file('shayesteh.EDB')
+def test_get_height_story():
+    names = etabs.story.get_name_list()
+    h = etabs.story.get_height(names[0])
+    assert h is not None
+    assert h > 0
+
+@open_etabs_file('shayesteh.EDB')
+def test_get_master_story():
+    names = etabs.story.get_name_list()
+    result = etabs.story.get_master_story(names[0])
+    assert result is not None
+
+@open_etabs_file('shayesteh.EDB')
+def test_get_stories():
+    result = etabs.story.get_stories()
+    assert result is not None
+    names, elev, heights, is_master, similar_to, spliced, splice_above = result
+    assert len(names) > 0
+
+@open_etabs_file('shayesteh.EDB')
+def test_get_guid_story():
+    names = etabs.story.get_name_list()
+    guid = etabs.story.get_guid(names[0])
+    assert guid is not None and len(guid) > 0
+
+@open_etabs_file('shayesteh.EDB')
 def test_get_heights():
     hx, hy = etabs.story.get_heights()
     h = 18.68

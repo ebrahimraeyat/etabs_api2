@@ -8,6 +8,44 @@ sys.path.insert(0, str(etabs_api_path))
 from shayesteh import etabs, open_etabs_file
 
 @open_etabs_file('shayesteh.EDB')
+def test_modal_period():
+    etabs.run_analysis()
+    etabs.SapModel.Results.Setup.DeselectAllCasesAndCombosForOutput()
+    modal_cases = etabs.load_cases.get_load_cases_with_type(3)  # modal
+    if modal_cases:
+        etabs.SapModel.Results.Setup.SetCaseSelectedForOutput(modal_cases[0])
+    ret = etabs.results.modal_period()
+    assert ret is not None
+    assert ret[0] > 0  # count
+
+@open_etabs_file('shayesteh.EDB')
+def test_modal_participating_mass_ratios():
+    etabs.run_analysis()
+    etabs.SapModel.Results.Setup.DeselectAllCasesAndCombosForOutput()
+    modal_cases = etabs.load_cases.get_load_cases_with_type(3)
+    if modal_cases:
+        etabs.SapModel.Results.Setup.SetCaseSelectedForOutput(modal_cases[0])
+    ret = etabs.results.modal_participating_mass_ratios()
+    assert ret is not None
+
+@open_etabs_file('shayesteh.EDB')
+def test_story_drifts():
+    etabs.run_analysis()
+    etabs.SapModel.Results.Setup.DeselectAllCasesAndCombosForOutput()
+    etabs.SapModel.Results.Setup.SetCaseSelectedForOutput('DEAD')
+    ret = etabs.results.story_drifts()
+    assert ret is not None
+
+@open_etabs_file('shayesteh.EDB')
+def test_base_react():
+    etabs.run_analysis()
+    etabs.SapModel.Results.Setup.DeselectAllCasesAndCombosForOutput()
+    etabs.SapModel.Results.Setup.SetCaseSelectedForOutput('DEAD')
+    ret = etabs.results.base_react()
+    assert ret is not None
+    assert ret[0] > 0  # count
+
+@open_etabs_file('shayesteh.EDB')
 def test_get_xy_period():
     Tx, Ty, i_x, i_y = etabs.results.get_xy_period()
     assert pytest.approx(Tx, abs=.01) == 1.291

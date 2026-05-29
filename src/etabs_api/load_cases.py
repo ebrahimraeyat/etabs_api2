@@ -285,10 +285,45 @@ class LoadCases:
             self.etabs.load_cases.add_response_spectrum_loadcases([name], ecc)
             args = [1, ('U1',), (func,), (1,), ('Global',), (angle,)]
             self.etabs.SapModel.LoadCases.ResponseSpectrum.SetLoads(name, *args)
-        
-        
-        
-        
-        
 
-    
+    # --- Direct COM wrappers for cLoadCases ---
+
+    def change_name(self, name: str, new_name: str) -> int:
+        return self.SapModel.LoadCases.ChangeName(name, new_name)
+
+    def count(self) -> int:
+        return self.SapModel.LoadCases.Count()
+
+    def delete(self, name: str) -> int:
+        return self.SapModel.LoadCases.Delete(name)
+
+    def get_name_list(self):
+        '''Returns list of all load case names (including internal ~cases).'''
+        ret = self.SapModel.LoadCases.GetNameList()
+        if ret[-1] != 0:
+            return []
+        return list(ret[1])
+
+    def get_type_oapi(self, name: str):
+        '''Returns the load case type integer.'''
+        ret = self.SapModel.LoadCases.GetTypeOAPI(name)
+        if ret[-1] != 0:
+            return None
+        return ret[0]
+
+    def set_design_type(self, name: str, design_type: int) -> int:
+        '''
+        design_type:
+            0 = Program default
+            1 = Dead
+            3 = Live
+            5 = Seismic
+        '''
+        return self.SapModel.LoadCases.SetDesignType(name, design_type)
+
+    def get_type_oapi_1(self, name: str):
+        '''Returns (load_case_type, design_type) for a load case.'''
+        ret = self.SapModel.LoadCases.GetTypeOAPI_1(name)
+        if ret[-1] != 0:
+            return None
+        return ret[0], ret[1]

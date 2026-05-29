@@ -9,6 +9,36 @@ from shayesteh import etabs, open_etabs_file
 
 # from load_combinations import generate_concrete_load_combinations
 
+@open_etabs_file('shayesteh.EDB')
+def test_get_name_list_combos():
+    names = etabs.load_combinations.get_name_list()
+    assert len(names) > 0
+
+@open_etabs_file('shayesteh.EDB')
+def test_add_and_delete_combo():
+    ret = etabs.load_combinations.add('TEST_COMBO_XYZ')
+    assert ret == 0
+    names = etabs.load_combinations.get_name_list()
+    assert 'TEST_COMBO_XYZ' in names
+    ret = etabs.load_combinations.delete('TEST_COMBO_XYZ')
+    assert ret == 0
+    names = etabs.load_combinations.get_name_list()
+    assert 'TEST_COMBO_XYZ' not in names
+
+@open_etabs_file('shayesteh.EDB')
+def test_get_type_oapi_combo():
+    names = etabs.load_combinations.get_name_list()
+    if names:
+        t = etabs.load_combinations.get_type_oapi(names[0])
+        assert t is not None
+
+@open_etabs_file('shayesteh.EDB')
+def test_get_case_list_combo():
+    names = etabs.load_combinations.get_name_list()
+    if names:
+        result = etabs.load_combinations.get_case_list(names[0])
+        assert result is not None
+
 
 @open_etabs_file('shayesteh.EDB')
 def test_generate_concrete_load_combinations():

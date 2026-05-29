@@ -45,3 +45,26 @@ def test_get_previous_selection():
     assert set(ret.keys()) == {1, 2}
     assert set(ret[2]) == {'122'}
     assert set(ret[1]) ==  {'146', '147'}
+
+@open_etabs_file('shayesteh.EDB')
+def test_select_all():
+    ret = etabs.select_obj.select_all(1)  # 1 = points
+    assert ret == 0
+
+@open_etabs_file('shayesteh.EDB')
+def test_select_group():
+    ret = etabs.select_obj.select_group('ALL')
+    assert ret == 0
+
+@open_etabs_file('shayesteh.EDB')
+def test_invert_selection():
+    etabs.select_obj.select_all(2)  # select all frames
+    ret = etabs.select_obj.invert_selection()
+    assert ret == 0
+
+@open_etabs_file('shayesteh.EDB')
+def test_get_selected():
+    etabs.SapModel.FrameObj.SetSelected('122', True)
+    count, obj_types, obj_names = etabs.select_obj.get_selected()
+    assert count >= 1
+    assert '122' in obj_names

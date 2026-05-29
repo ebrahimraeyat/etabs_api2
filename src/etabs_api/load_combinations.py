@@ -40,6 +40,60 @@ class LoadCombination:
             print("There is no load combinations in this model")
             load_combinations = []
         return load_combinations
+
+    # --- Direct COM wrappers for cCombo ---
+
+    def get_name_list(self):
+        ret = self.SapModel.RespCombo.GetNameList()
+        if ret[-1] != 0:
+            return []
+        return list(ret[1])
+
+    def add(self, name: str, combo_type: int = 0) -> int:
+        '''
+        combo_type: 0=Linear Add, 1=Envelope, 2=Absolute Add, 3=SRSS, 4=Range Add.
+        '''
+        return self.SapModel.RespCombo.Add(name, combo_type)
+
+    def delete(self, name: str) -> int:
+        return self.SapModel.RespCombo.Delete(name)
+
+    def delete_case(self, name: str, type_: int, case_name: str) -> int:
+        '''Remove a load case/combo from the combination case list.'''
+        return self.SapModel.RespCombo.DeleteCase(name, type_, case_name)
+
+    def get_case_list(self, name: str):
+        '''
+        Returns (count, case_types, case_names, scale_factors) for a combo.
+        case_type: 0=load case, 1=load combo.
+        '''
+        ret = self.SapModel.RespCombo.GetCaseList(name)
+        if ret[-1] != 0:
+            return None
+        return ret[0], list(ret[1]), list(ret[2]), list(ret[3])
+
+    def set_case_list(self, name: str, type_: int, case_name: str, sf: float) -> int:
+        return self.SapModel.RespCombo.SetCaseList(name, type_, case_name, sf)
+
+    def get_type_oapi(self, name: str):
+        '''Returns combo type integer (0=Linear Add, 1=Envelope, ...).'''
+        ret = self.SapModel.RespCombo.GetTypeOAPI(name)
+        if ret[-1] != 0:
+            return None
+        return ret[0]
+
+    def add_design_default_combos(self, design_steel: bool, design_concrete: bool,
+                                   design_aluminum: bool, design_cold_formed: bool) -> int:
+        return self.SapModel.RespCombo.AddDesignDefaultCombos(design_steel, design_concrete,
+                                                               design_aluminum, design_cold_formed)
+
+    def get_type_combo(self, name: str):
+        '''Returns combo type integer.'''
+        ret = self.SapModel.RespCombo.GetTypeCombo(name)
+        if ret[-1] != 0:
+            return None
+        return ret[0]
+
     
     def delete_load_combinations(self, combo_names):
         rets = set()

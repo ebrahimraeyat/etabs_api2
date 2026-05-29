@@ -78,5 +78,21 @@ class SelectObj:
     def get_previous_selection(self):
         self.SapModel.SelectObj.PreviousSelection()
 
+    def select_all(self) -> int:
+        return self.SapModel.SelectObj.All()
 
-    
+    def select_group(self, name: str) -> int:
+        return self.SapModel.SelectObj.Group(name)
+
+    def invert_selection(self) -> int:
+        return self.SapModel.SelectObj.InvertSelection()
+
+    def get_selected(self):
+        '''
+        Returns (count, obj_types, obj_names).
+        obj_type: 1=point, 2=frame, 5=area.
+        '''
+        ret = self.SapModel.SelectObj.GetSelected()
+        if ret[-1] != 0:
+            return 0, [], []
+        return ret[0], list(ret[1]), list(ret[2])

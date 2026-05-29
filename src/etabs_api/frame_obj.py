@@ -2009,6 +2009,288 @@ class FrameObj:
         logger.debug("Copied frame '%s' -> '%s'", frame_name, new_name)
         return new_name
 
+
+    def add_by_coord(self,
+                     xi: float, yi: float, zi: float,
+                     xj: float, yj: float, zj: float,
+                     prop_name: str = 'Default',
+                     user_name: str = '',
+                     csys: str = 'Global') -> str:
+        ret = self.SapModel.FrameObj.AddByCoord(xi, yi, zi, xj, yj, zj, '', prop_name, user_name, csys)
+        return ret[0]
+
+    def add_by_point(self,
+                     point1: str,
+                     point2: str,
+                     prop_name: str = 'Default',
+                     user_name: str = '') -> str:
+        ret = self.SapModel.FrameObj.AddByPoint(point1, point2, '', prop_name, user_name)
+        return ret[0]
+
+    def change_name(self, name: str, new_name: str) -> int:
+        return self.SapModel.FrameObj.ChangeName(name, new_name)
+
+    def count(self, my_type: str = 'All') -> int:
+        return self.SapModel.FrameObj.Count(my_type)
+
+    def delete_load_distributed(self, name: str, load_pat: str, item_type: int = 0) -> int:
+        return self.SapModel.FrameObj.DeleteLoadDistributed(name, load_pat, item_type)
+
+    def delete_load_point(self, name: str, load_pat: str, item_type: int = 0) -> int:
+        return self.SapModel.FrameObj.DeleteLoadPoint(name, load_pat, item_type)
+
+    def delete_load_temperature(self, name: str, load_pat: str, item_type: int = 0) -> int:
+        return self.SapModel.FrameObj.DeleteLoadTemperature(name, load_pat, item_type)
+
+    def delete_mass(self, name: str, item_type: int = 0) -> int:
+        return self.SapModel.FrameObj.DeleteMass(name, item_type)
+
+    def delete_modifiers(self, name: str, item_type: int = 0) -> int:
+        return self.SapModel.FrameObj.DeleteModifiers(name, item_type)
+
+    def delete_spring(self, name: str, item_type: int = 0) -> int:
+        return self.SapModel.FrameObj.DeleteSpring(name, item_type)
+
+    def delete_lateral_bracing(self, name: str, my_type: int = 3, item_type: int = 0) -> int:
+        return self.SapModel.FrameObj.DeleteLateralBracing(name, my_type, item_type)
+
+    def get_elm(self, name: str):
+        ret = self.SapModel.FrameObj.GetElm(name)
+        return ret[0], list(ret[1]), list(ret[2]), list(ret[3])
+
+    def get_end_length_offset(self, name: str):
+        ret = self.SapModel.FrameObj.GetEndLengthOffset(name)
+        return ret[0], ret[1], ret[2], ret[3]
+
+    def get_guid(self, name: str) -> str:
+        return self.SapModel.FrameObj.GetGUID(name)[0]
+
+    def set_guid(self, name: str, guid: str = '') -> int:
+        return self.SapModel.FrameObj.SetGUID(name, guid)
+
+    def get_hinge_assigns(self, name: str):
+        ret = self.SapModel.FrameObj.GetHingeAssigns(name)
+        return ret[0], list(ret[1]), list(ret[2]), list(ret[3]), list(ret[4]), list(ret[5]), list(ret[6])
+
+    def get_insertion_point(self, name: str):
+        ret = self.SapModel.FrameObj.GetInsertionPoint(name)
+        return ret[0], ret[1], ret[2], list(ret[3]), list(ret[4]), ret[5]
+
+    def get_insertion_point_1(self, name: str):
+        ret = self.SapModel.FrameObj.GetInsertionPoint_1(name)
+        return ret[0], ret[1], ret[2], ret[3], list(ret[4]), list(ret[5]), ret[6]
+
+    def set_insertion_point(self,
+                            name: str,
+                            cardinal_point: int,
+                            mirror2: bool,
+                            stiff_transform: bool,
+                            offset1: list,
+                            offset2: list,
+                            csys: str = 'Local',
+                            item_type: int = 0) -> int:
+        return self.SapModel.FrameObj.SetInsertionPoint(name, cardinal_point, mirror2,
+                                                        stiff_transform, offset1, offset2, csys, item_type)
+
+    def set_insertion_point_1(self,
+                              name: str,
+                              cardinal_point: int,
+                              mirror2: bool,
+                              mirror3: bool,
+                              stiff_transform: bool,
+                              offset1: list,
+                              offset2: list,
+                              csys: str = 'Local',
+                              item_type: int = 0) -> int:
+        return self.SapModel.FrameObj.SetInsertionPoint_1(name, cardinal_point, mirror2, mirror3,
+                                                          stiff_transform, offset1, offset2, csys, item_type)
+
+    def get_load_distributed(self, name: str, item_type: int = 0) -> pd.DataFrame:
+        ret = self.SapModel.FrameObj.GetLoadDistributed(name, item_type)
+        if ret[-1] != 0 or ret[0] == 0:
+            return pd.DataFrame()
+        n = ret[0]
+        cols = ['FrameName', 'LoadPat', 'MyType', 'CSys', 'Dir',
+                'RD1', 'RD2', 'Dist1', 'Dist2', 'Val1', 'Val2']
+        data = {k: list(v)[:n] for k, v in zip(cols, ret[1:12])}
+        return pd.DataFrame(data)
+
+    def get_load_point(self, name: str, item_type: int = 0) -> pd.DataFrame:
+        ret = self.SapModel.FrameObj.GetLoadPoint(name, item_type)
+        if ret[-1] != 0 or ret[0] == 0:
+            return pd.DataFrame()
+        n = ret[0]
+        cols = ['FrameName', 'LoadPat', 'MyType', 'CSys', 'Dir', 'RelDist', 'Dist', 'Val']
+        data = {k: list(v)[:n] for k, v in zip(cols, ret[1:9])}
+        return pd.DataFrame(data)
+
+    def get_load_temperature(self, name: str, item_type: int = 0) -> pd.DataFrame:
+        ret = self.SapModel.FrameObj.GetLoadTemperature(name, item_type)
+        if ret[-1] != 0 or ret[0] == 0:
+            return pd.DataFrame()
+        n = ret[0]
+        cols = ['FrameName', 'LoadPat', 'MyType', 'Val', 'PatternName']
+        data = {k: list(v)[:n] for k, v in zip(cols, ret[1:6])}
+        return pd.DataFrame(data)
+
+    def set_load_temperature(self,
+                             name: str,
+                             load_pat: str,
+                             my_type: int,
+                             val: float,
+                             pattern_name: str = '',
+                             replace: bool = True,
+                             item_type: int = 0) -> int:
+        return self.SapModel.FrameObj.SetLoadTemperature(name, load_pat, my_type, val,
+                                                         pattern_name, replace, item_type)
+
+    def get_local_axes(self, name: str):
+        ret = self.SapModel.FrameObj.GetLocalAxes(name)
+        return ret[0], ret[1]
+
+    def set_local_axes(self, name: str, ang: float, item_type: int = 0) -> int:
+        return self.SapModel.FrameObj.SetLocalAxes(name, ang, item_type)
+
+    def get_mass(self, name: str) -> float:
+        return self.SapModel.FrameObj.GetMass(name)[0]
+
+    def set_mass(self, name: str, mass_over_l: float, replace: bool = False, item_type: int = 0) -> int:
+        return self.SapModel.FrameObj.SetMass(name, mass_over_l, replace, item_type)
+
+    def get_material_overwrite(self, name: str) -> str:
+        return self.SapModel.FrameObj.GetMaterialOverwrite(name)[0]
+
+    def set_material_overwrite(self, name: str, prop_name: str, item_type: int = 0) -> int:
+        return self.SapModel.FrameObj.SetMaterialOverwrite(name, prop_name, item_type)
+
+    def get_modifiers(self, name: str) -> list:
+        return list(self.SapModel.FrameObj.GetModifiers(name)[0])
+
+    def set_modifiers(self, name: str, value: list, item_type: int = 0) -> int:
+        return self.SapModel.FrameObj.SetModifiers(name, value, item_type)
+
+    def get_name_list(self) -> list:
+        ret = self.SapModel.FrameObj.GetNameList()
+        return list(ret[1])
+
+    def get_output_stations(self, name: str):
+        ret = self.SapModel.FrameObj.GetOutputStations(name)
+        return ret[0], ret[1], ret[2], ret[3], ret[4]
+
+    def set_output_stations(self,
+                            name: str,
+                            my_type: int,
+                            max_seg_size: float,
+                            min_sections: int,
+                            no_output_at_element_ends: bool = False,
+                            no_output_at_point_loads: bool = False,
+                            item_type: int = 0) -> int:
+        return self.SapModel.FrameObj.SetOutputStations(name, my_type, max_seg_size, min_sections,
+                                                        no_output_at_element_ends, no_output_at_point_loads,
+                                                        item_type)
+
+    def get_points(self, name: str):
+        ret = self.SapModel.FrameObj.GetPoints(name)
+        return ret[0], ret[1]
+
+    def get_section_non_prismatic(self, name: str):
+        ret = self.SapModel.FrameObj.GetSectionNonPrismatic(name)
+        return ret[0], ret[1], ret[2]
+
+    def get_selected(self, name: str) -> bool:
+        return bool(self.SapModel.FrameObj.GetSelected(name)[0])
+
+    def get_tc_limits(self, name: str):
+        ret = self.SapModel.FrameObj.GetTCLimits(name)
+        return ret[0], ret[1], ret[2], ret[3]
+
+    def set_tc_limits(self,
+                      name: str,
+                      limit_compression_exists: bool,
+                      limit_compression: float,
+                      limit_tension_exists: bool,
+                      limit_tension: float,
+                      item_type: int = 0) -> int:
+        return self.SapModel.FrameObj.SetTCLimits(name, limit_compression_exists, limit_compression,
+                                                  limit_tension_exists, limit_tension, item_type)
+
+    def get_transformation_matrix(self, name: str, is_global: bool = True) -> list:
+        return list(self.SapModel.FrameObj.GetTransformationMatrix(name, is_global)[0])
+
+    def get_type_oapi(self, name: str) -> str:
+        return self.SapModel.FrameObj.GetTypeOAPI(name)[0]
+
+    def set_design_procedure(self, name: str, my_type: int, item_type: int = 0) -> int:
+        return self.SapModel.FrameObj.SetDesignProcedure(name, my_type, item_type)
+
+    def set_group_assign(self, name: str, group_name: str, remove: bool = False, item_type: int = 0) -> int:
+        return self.SapModel.FrameObj.SetGroupAssign(name, group_name, remove, item_type)
+
+    def get_group_assign(self, name: str) -> list:
+        ret = self.SapModel.FrameObj.GetGroupAssign(name)
+        return list(ret[1])
+
+    def get_column_splice_overwrite(self, name: str):
+        ret = self.SapModel.FrameObj.GetColumnSpliceOverwrite(name)
+        return ret[0], ret[1]
+
+    def set_column_splice_overwrite(self, name: str, splice_option: int, height: float, item_type: int = 0) -> int:
+        return self.SapModel.FrameObj.SetColumnSpliceOverwrite(name, splice_option, height, item_type)
+
+    def get_name_list_on_story(self, story_name: str) -> list:
+        ret = self.SapModel.FrameObj.GetNameListOnStory(story_name)
+        return list(ret[1])
+
+    def get_label_name_list(self) -> pd.DataFrame:
+        ret = self.SapModel.FrameObj.GetLabelNameList()
+        return pd.DataFrame({'Name': list(ret[1]), 'Label': list(ret[2]), 'Story': list(ret[3])})
+
+    def get_label_from_name(self, name: str):
+        ret = self.SapModel.FrameObj.GetLabelFromName(name)
+        return ret[0], ret[1]
+
+    def get_name_from_label(self, label: str, story: str) -> str:
+        return self.SapModel.FrameObj.GetNameFromLabel(label, story)[0]
+
+    def get_supports(self, name: str):
+        ret = self.SapModel.FrameObj.GetSupports(name)
+        return ret[0], ret[1], ret[2], ret[3]
+
+    def get_all_frames(self, csys: str = 'Global') -> pd.DataFrame:
+        ret = self.SapModel.FrameObj.GetAllFrames(csys)
+        if ret[-1] != 0 or ret[0] == 0:
+            return pd.DataFrame()
+        n = ret[0]
+        cols = ['Name', 'PropName', 'StoryName', 'PointName1', 'PointName2',
+                'Point1X', 'Point1Y', 'Point1Z', 'Point2X', 'Point2Y', 'Point2Z',
+                'Angle', 'Offset1X', 'Offset2X', 'Offset1Y', 'Offset2Y', 'Offset1Z', 'Offset2Z',
+                'CardinalPoint']
+        data = {k: list(v)[:n] for k, v in zip(cols, ret[1:20])}
+        return pd.DataFrame(data)
+
+    def get_design_orientation(self, name: str) -> int:
+        return self.SapModel.FrameObj.GetDesignOrientation(name)[0]
+
+    def get_pier(self, name: str) -> str:
+        return self.SapModel.FrameObj.GetPier(name)[0]
+
+    def get_spandrel(self, name: str) -> str:
+        return self.SapModel.FrameObj.GetSpandrel(name)[0]
+
+    def set_spandrel(self, name: str, spandrel_name: str, item_type: int = 0) -> int:
+        return self.SapModel.FrameObj.SetSpandrel(name, spandrel_name, item_type)
+
+    def get_spring_assignment(self, name: str) -> str:
+        return self.SapModel.FrameObj.GetSpringAssignment(name)[0]
+
+    def set_spring_assignment(self, name: str, spring_prop: str, item_type: int = 0) -> int:
+        return self.SapModel.FrameObj.SetSpringAssignment(name, spring_prop, item_type)
+
+    def get_curved_2(self, name: str):
+        ret = self.SapModel.FrameObj.GetCurved_2(name)
+        return ret[0], ret[1], ret[2], list(ret[3]), list(ret[4]), list(ret[5])
+
+
 def copy_elements_from_one_model_to_another(
     source_etabs: 'EtabsModel',
     target_etabs: 'EtabsModel',
@@ -2177,8 +2459,6 @@ def copy_elements_from_one_model_to_another(
         section_that_corner_bars_is_different,
     )
     return section_that_corner_bars_is_different
-
-
 
 if __name__ == '__main__':
     from pathlib import Path

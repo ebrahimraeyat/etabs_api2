@@ -37,12 +37,31 @@ class Design:
         code : Union[str, None] = None,
         ):
         ''' 
-        get code of design in format 'ACI 318-14' and return 'ACI318_14'
+        get code of design in format 'ACI 318-14' and return the COM property
+        name, e.g. 'ACI318_14', 'Australian_AS4100_98', 'NewZealand_NZS3404_97'.
         '''
         if code is None:
             code = self.get_code(type_=type_)
+        # Special cases where the COM property name differs from the naive transformation
+        _special = {
+            # Concrete
+            'AS 3600-09': 'AS_3600_09',
+            'AS 3600-18': 'AS_3600_18',
+            # Steel – Australian
+            'AS 4100-1998': 'Australian_AS4100_98',
+            'AS 4100:2020': 'Australian_AS4100_2020',
+            # Steel – New Zealand
+            'NZS 3404-97': 'NewZealand_NZS3404_97',
+            # Steel – AISC (IBC variant)
+            'AISC 360-05 IBC2006': 'AISC360_05_IBC2006',
+        }
+        if code in _special:
+            return _special[code]
         code = code.replace(" ", "")
-        i = code.find('-')
+        sep = '-' if '-' in code else ':'
+        i = code.find(sep)
+        if i == -1:
+            return code
         code = code[:i] + '_' + code[i + 1:]
         if 'ACI318_08' in code:
             code += '_IBC2009'
@@ -58,6 +77,39 @@ class Design:
         if code is None:
             code = self.get_code_string(type_)
         exec(f"self.SapModel.Design{type_}.{code}.SetOverwrite('{name}',{item}, {value})")
+
+    def get_overwrite(self,
+        name: str,
+        item: int,
+        type_: str = 'Concrete',  # 'Steel'
+        code: Union[str, None] = None,
+        ):
+        '''
+        Retrieves the value of a design overwrite item for a frame object.
+
+        Parameters
+        ----------
+        name : str
+            The name of a frame object.
+        item : int
+            The overwrite item number (code-specific, 1-based).
+        type_ : str
+            'Concrete' or 'Steel'.
+        code : str or None
+            COM property name (e.g. 'ACI318_14').  When None the active
+            design code is used automatically.
+
+        Returns
+        -------
+        tuple (value: float, prog_det: bool) or None on failure.
+            prog_det is True when the value is program-determined.
+        '''
+        if code is None:
+            code = self.get_code_string(type_)
+        ret = eval(f"self.SapModel.Design{type_}.{code}.GetOverwrite('{name}', {item})")
+        if ret[-1] != 0:
+            return None
+        return ret[0], ret[1]  # value, prog_det
 
     def set_concrete_framing_type(self,
         type_: str = 2,
@@ -97,6 +149,483 @@ class Design:
         if code is None:
             code = self.get_code_string(type_)
         exec(f"self.SapModel.Design{type_}.{code}.SetPreference({item}, {value})")
+
+    def get_preference(self,
+        item: int,
+        type_: str = 'Concrete',  # 'Steel'
+        code: Union[str, None] = None,
+        ):
+        '''
+        Retrieves a global design preference value for the active code.
+
+        Parameters
+        ----------
+        item : int
+            The preference item number (code-specific, 1-based).
+        type_ : str
+            'Concrete' or 'Steel'.
+        code : str or None
+            COM property name (e.g. 'AISC360_16').  When None the active
+            design code is used automatically.
+
+        Returns
+        -------
+        float or None on failure.
+        '''
+        if code is None:
+            code = self.get_code_string(type_)
+        ret = eval(f"self.SapModel.Design{type_}.{code}.GetPreference({item})")
+        if ret[-1] != 0:
+            return None
+        return ret[0]
+
+    # ------------------------------------------------------------------ #
+    #  Top-level DesignConcrete / DesignSteel wrappers                    #
+    # ------------------------------------------------------------------ #
+
+    def set_code(self,
+        code_name: str,
+        type_: str = 'Concrete',
+        ):
+        '''Set the active design code.  type_ is "Concrete" or "Steel".'''
+        exec(f"self.SapModel.Design{type_}.SetCode('{code_name}')")
+
+    def get_results_available(self,
+        type_: str = 'Concrete',
+        ):
+        '''Return True when design results are available for the given type_.'''
+        if type_ == 'Concrete':
+            return bool(self.SapModel.DesignConcrete.GetResultsAvailable())
+        return bool(self.SapModel.DesignSteel.GetResultsAvailable())
+
+    def delete_results(self):
+        '''Delete all steel frame design results.'''
+        return self.SapModel.DesignSteel.DeleteResults() == 0
+
+    def reset_overwrites(self):
+        '''Reset all steel frame design overwrites to their default values.'''
+        return self.SapModel.DesignSteel.ResetOverwrites() == 0
+
+    def get_design_section(self,
+        name: str,
+        type_: str = 'Concrete',
+        ):
+        '''Return the design section property name for frame object *name*, or None on failure.'''
+        if type_ == 'Concrete':
+            ret = self.SapModel.DesignConcrete.GetDesignSection(name)
+        else:
+            ret = self.SapModel.DesignSteel.GetDesignSection(name)
+        if ret[-1] != 0:
+            return None
+        return ret[0]
+
+    def set_design_section(self,
+        name: str,
+        prop_name: str,
+        last_analysis: bool = True,
+        item_type: int = 0,
+        type_: str = 'Concrete',
+        ):
+        '''
+        Assign the design section for frame object(s).
+
+        Parameters
+        ----------
+        name : str
+            Frame object name (or group/selection label depending on item_type).
+        prop_name : str
+            Section property name.
+        last_analysis : bool
+            True = use the last analysis section; False = use prop_name.
+        item_type : int
+            0 = Object, 1 = Group, 2 = Selection.
+        type_ : str
+            "Concrete" or "Steel".
+        '''
+        if type_ == 'Concrete':
+            return self.SapModel.DesignConcrete.SetDesignSection(name, prop_name, last_analysis, item_type) == 0
+        return self.SapModel.DesignSteel.SetDesignSection(name, prop_name, last_analysis, item_type) == 0
+
+    def get_combo_strength(self):
+        '''Return list of strength design combination names (steel).'''
+        ret = self.SapModel.DesignSteel.GetComboStrength()
+        if ret[-1] != 0:
+            return []
+        return list(ret[1])
+
+    def set_combo_strength(self,
+        name: str,
+        selected: bool,
+        type_: str = 'Concrete',
+        ):
+        '''Select or deselect a load combination for strength design.'''
+        if type_ == 'Concrete':
+            return self.SapModel.DesignConcrete.SetComboStrength(name, selected) == 0
+        return self.SapModel.DesignSteel.SetComboStrength(name, selected) == 0
+
+    def get_combo_deflection(self):
+        '''Return list of deflection design combination names (steel only).'''
+        ret = self.SapModel.DesignSteel.GetComboDeflection()
+        if ret[-1] != 0:
+            return []
+        return list(ret[1])
+
+    def set_combo_deflection(self,
+        name: str,
+        selected: bool,
+        ):
+        '''Select or deselect a load combination for deflection design (steel only).'''
+        return self.SapModel.DesignSteel.SetComboDeflection(name, selected) == 0
+
+    def get_group(self):
+        '''Return list of group names used for steel frame design.'''
+        ret = self.SapModel.DesignSteel.GetGroup()
+        if ret[-1] != 0:
+            return []
+        return list(ret[1])
+
+    def set_group(self,
+        name: str,
+        selected: bool,
+        ):
+        '''Select or deselect a group for steel frame design.'''
+        return self.SapModel.DesignSteel.SetGroup(name, selected) == 0
+
+    def set_auto_select_null(self,
+        name: str,
+        item_type: int = 0,
+        ):
+        '''
+        Remove the auto-select section list from frame object(s) (steel).
+
+        item_type: 0=Object, 1=Group, 2=Selection.
+        '''
+        return self.SapModel.DesignSteel.SetAutoSelectNull(name, item_type) == 0
+
+    def get_summary_results_beam(self,
+        name: str,
+        item_type: int = 0,
+        ) -> 'Union[pd.DataFrame, None]':
+        '''
+        Return concrete beam design summary results as a DataFrame, or None on failure.
+
+        Columns: FrameName, Location, TopCombo, TopArea, BotCombo, BotArea,
+                 VMajorCombo, VMajorArea, TLCombo, TLArea, TTCombo, TTArea,
+                 ErrorSummary, WarningSummary.
+        '''
+        ret = self.SapModel.DesignConcrete.GetSummaryResultsBeam(name, item_type)
+        if ret[-1] != 0:
+            return None
+        return pd.DataFrame({
+            'FrameName':     ret[1],
+            'Location':      ret[2],
+            'TopCombo':      ret[3],
+            'TopArea':       ret[4],
+            'BotCombo':      ret[5],
+            'BotArea':       ret[6],
+            'VMajorCombo':   ret[7],
+            'VMajorArea':    ret[8],
+            'TLCombo':       ret[9],
+            'TLArea':        ret[10],
+            'TTCombo':       ret[11],
+            'TTArea':        ret[12],
+            'ErrorSummary':  ret[13],
+            'WarningSummary': ret[14],
+        })
+
+    def get_summary_results_column(self,
+        name: str,
+        item_type: int = 0,
+        ) -> 'Union[pd.DataFrame, None]':
+        '''
+        Return concrete column design summary results as a DataFrame, or None on failure.
+
+        Columns: FrameName, MyOption, Location, PMMCombo, PMMArea, PMMRatio,
+                 VMajorCombo, AVMajor, VMinorCombo, AVMinor, ErrorSummary, WarningSummary.
+        '''
+        ret = self.SapModel.DesignConcrete.GetSummaryResultsColumn(name, item_type)
+        if ret[-1] != 0:
+            return None
+        return pd.DataFrame({
+            'FrameName':     ret[1],
+            'MyOption':      ret[2],
+            'Location':      ret[3],
+            'PMMCombo':      ret[4],
+            'PMMArea':       ret[5],
+            'PMMRatio':      ret[6],
+            'VMajorCombo':   ret[7],
+            'AVMajor':       ret[8],
+            'VMinorCombo':   ret[9],
+            'AVMinor':       ret[10],
+            'ErrorSummary':  ret[11],
+            'WarningSummary': ret[12],
+        })
+
+    def get_summary_results_joint(self,
+        name: str,
+        item_type: int = 0,
+        ) -> 'Union[pd.DataFrame, None]':
+        '''
+        Return concrete joint design summary results as a DataFrame, or None on failure.
+
+        Columns: FrameName, LCJSRatioMajor, JSRatioMajor, LCJSRatioMinor, JSRatioMinor,
+                 LCBCCRatioMajor, BCCRatioMajor, LCBCCRatioMinor, BCCRatioMinor,
+                 ErrorSummary, WarningSummary.
+        '''
+        ret = self.SapModel.DesignConcrete.GetSummaryResultsJoint(name, item_type)
+        if ret[-1] != 0:
+            return None
+        return pd.DataFrame({
+            'FrameName':       ret[1],
+            'LCJSRatioMajor':  ret[2],
+            'JSRatioMajor':    ret[3],
+            'LCJSRatioMinor':  ret[4],
+            'JSRatioMinor':    ret[5],
+            'LCBCCRatioMajor': ret[6],
+            'BCCRatioMajor':   ret[7],
+            'LCBCCRatioMinor': ret[8],
+            'BCCRatioMinor':   ret[9],
+            'ErrorSummary':    ret[10],
+            'WarningSummary':  ret[11],
+        })
+
+    def get_summary_results_steel(self,
+        name: str,
+        item_type: int = 0,
+        ) -> 'Union[pd.DataFrame, None]':
+        '''
+        Return steel frame design summary results as a DataFrame, or None on failure.
+
+        Columns: FrameName, Ratio, RatioType, Location, ComboName,
+                 ErrorSummary, WarningSummary.
+        '''
+        ret = self.SapModel.DesignSteel.GetSummaryResults(name, item_type)
+        if ret[-1] != 0:
+            return None
+        return pd.DataFrame({
+            'FrameName':      ret[1],
+            'Ratio':          ret[2],
+            'RatioType':      ret[3],
+            'Location':       ret[4],
+            'ComboName':      ret[5],
+            'ErrorSummary':   ret[6],
+            'WarningSummary': ret[7],
+        })
+
+    def verify_passed(self):
+        '''
+        Check whether steel design has passed for all frame objects.
+
+        Returns (n_pass, n_fail, failed_names) or None on failure.
+        '''
+        ret = self.SapModel.DesignSteel.VerifyPassed()
+        if ret[-1] != 0:
+            return None
+        return ret[1], ret[2], list(ret[3])  # N1 (pass), N2 (fail), names
+
+    def verify_sections(self):
+        '''
+        Return list of frame object names whose design section does not match
+        the analysis section (steel), or None on failure.
+        '''
+        ret = self.SapModel.DesignSteel.VerifySections()
+        if ret[-1] != 0:
+            return None
+        return list(ret[1])
+
+    def get_rebar_prefs_beam(self,
+        item: int,
+        ) -> 'Union[str, None]':
+        '''Return rebar preference string for concrete beam (item is 1-based), or None on failure.'''
+        ret = self.SapModel.DesignConcrete.GetRebarPrefsBeam(item)
+        if ret[-1] != 0:
+            return None
+        return ret[0]
+
+    def get_rebar_prefs_column(self,
+        item: int,
+        ) -> 'Union[str, None]':
+        '''Return rebar preference string for concrete column (item is 1-based), or None on failure.'''
+        ret = self.SapModel.DesignConcrete.GetRebarPrefsColumn(item)
+        if ret[-1] != 0:
+            return None
+        return ret[0]
+
+    # ------------------------------------------------------------------ #
+    #  DesignConcreteSlab wrappers (two-way slab / design strip)          #
+    # ------------------------------------------------------------------ #
+
+    def get_slab_flexure_and_shear(self) -> 'Union[pd.DataFrame, None]':
+        '''
+        Return detailed slab design flexure-and-shear results for all strips.
+
+        Requires a completed slab design (etabs.start_slab_design()).
+
+        Columns: StoryName, DesignStripName, Station, ConcWidth,
+                 FTopCombo, FTopMoment, FTopArea, FTopAMin,
+                 FBotCombo, FBotMoment, FBotArea, FBotAMin,
+                 AxialForce, VCombo, VForce, VArea,
+                 Status, GlobalX, GlobalY, Layer.
+        '''
+        ret = self.SapModel.DesignConcreteSlab.GetFlexureAndShear()
+        if ret[-1] != 0:
+            return None
+        return pd.DataFrame({
+            'StoryName':       ret[0],
+            'DesignStripName': ret[1],
+            'Station':         ret[2],
+            'ConcWidth':       ret[3],
+            'FTopCombo':       ret[4],
+            'FTopMoment':      ret[5],
+            'FTopArea':        ret[6],
+            'FTopAMin':        ret[7],
+            'FBotCombo':       ret[8],
+            'FBotMoment':      ret[9],
+            'FBotArea':        ret[10],
+            'FBotAMin':        ret[11],
+            'AxialForce':      ret[12],
+            'VCombo':          ret[13],
+            'VForce':          ret[14],
+            'VArea':           ret[15],
+            'Status':          ret[16],
+            'GlobalX':         ret[17],
+            'GlobalY':         ret[18],
+            'Layer':           ret[19],
+        })
+
+    def get_slab_summary_results_flexure_and_shear(self) -> 'Union[pd.DataFrame, None]':
+        '''
+        Return slab design summary (flexure and shear) for all design strips.
+
+        Requires a completed slab design (etabs.start_slab_design()).
+
+        Columns: StoryName, DesignStripName, SpanID, Location,
+                 FTopCombo, FTopMoment, FTopArea,
+                 FBotCombo, FBotMoment, FBotArea,
+                 VCombo, VForce, VArea, Status, Layer.
+        '''
+        ret = self.SapModel.DesignConcreteSlab.GetSummaryResultsFlexureAndShear()
+        if ret[-1] != 0:
+            return None
+        return pd.DataFrame({
+            'StoryName':       ret[0],
+            'DesignStripName': ret[1],
+            'SpanID':          ret[2],
+            'Location':        ret[3],
+            'FTopCombo':       ret[4],
+            'FTopMoment':      ret[5],
+            'FTopArea':        ret[6],
+            'FBotCombo':       ret[7],
+            'FBotMoment':      ret[8],
+            'FBotArea':        ret[9],
+            'VCombo':          ret[10],
+            'VForce':          ret[11],
+            'VArea':           ret[12],
+            'Status':          ret[13],
+            'Layer':           ret[14],
+        })
+
+    def get_slab_summary_results_span_definition(self) -> 'Union[pd.DataFrame, None]':
+        '''
+        Return slab span geometry/definition for all design strips.
+
+        Requires a completed slab design (etabs.start_slab_design()).
+
+        Columns: StoryName, DesignStripName, SpanID, SpanLength,
+                 StartDist, EndDist, GlobalX1, GlobalY1, GlobalX2, GlobalY2.
+        '''
+        ret = self.SapModel.DesignConcreteSlab.GetSummaryResultsSpanDefinition()
+        if ret[-1] != 0:
+            return None
+        return pd.DataFrame({
+            'StoryName':       ret[0],
+            'DesignStripName': ret[1],
+            'SpanID':          ret[2],
+            'SpanLength':      ret[3],
+            'StartDist':       ret[4],
+            'EndDist':         ret[5],
+            'GlobalX1':        ret[6],
+            'GlobalY1':        ret[7],
+            'GlobalX2':        ret[8],
+            'GlobalY2':        ret[9],
+        })
+
+    # ------------------------------------------------------------------ #
+    #  DesignStrip wrappers                                               #
+    # ------------------------------------------------------------------ #
+
+    def get_design_strip_names(self) -> list:
+        '''Return list of all design strip names.'''
+        ret = self.SapModel.DesignConcreteSlab.DesignStrip.GetNameList()
+        if ret[-1] != 0:
+            return []
+        return list(ret[1])
+
+    def get_design_strip(self,
+        name: str,
+        include_type: bool = False,
+        ) -> 'Union[pd.DataFrame, None]':
+        '''
+        Return the geometry of a design strip as a DataFrame, or None on failure.
+
+        Parameters
+        ----------
+        name : str
+            Design strip name.
+        include_type : bool
+            When True, also returns the design type integer as the first column
+            (uses the extended GetDesignStrip_1 API call).
+
+        Columns (include_type=False):
+            Point, GlobalX, GlobalY, GlobalZ, WBLeft, WBRight, WALeft, WARight, AutoWiden.
+        Columns (include_type=True):
+            DesignType (scalar for all rows), Point, GlobalX, GlobalY, GlobalZ,
+            WBLeft, WBRight, WALeft, WARight, AutoWiden.
+        '''
+        if include_type:
+            ret = self.SapModel.DesignConcreteSlab.DesignStrip.GetDesignStrip_1(name)
+            if ret[-1] != 0:
+                return None
+            n = len(ret[1])
+            return pd.DataFrame({
+                'DesignType': [int(ret[0])] * n,
+                'Point':      list(ret[1]),
+                'GlobalX':    list(ret[2]),
+                'GlobalY':    list(ret[3]),
+                'GlobalZ':    list(ret[4]),
+                'WBLeft':     list(ret[5]),
+                'WBRight':    list(ret[6]),
+                'WALeft':     list(ret[7]),
+                'WARight':    list(ret[8]),
+                'AutoWiden':  list(ret[9]),
+            })
+        ret = self.SapModel.DesignConcreteSlab.DesignStrip.GetDesignStrip(name)
+        if ret[-1] != 0:
+            return None
+        return pd.DataFrame({
+            'Point':    list(ret[0]),
+            'GlobalX':  list(ret[1]),
+            'GlobalY':  list(ret[2]),
+            'GlobalZ':  list(ret[3]),
+            'WBLeft':   list(ret[4]),
+            'WBRight':  list(ret[5]),
+            'WALeft':   list(ret[6]),
+            'WARight':  list(ret[7]),
+            'AutoWiden': list(ret[8]),
+        })
+
+    def rename_design_strip(self,
+        name: str,
+        new_name: str,
+        ) -> bool:
+        '''Rename a design strip.  Returns True on success.'''
+        return self.SapModel.DesignConcreteSlab.DesignStrip.ChangeName(name, new_name) == 0
+
+    def delete_design_strip(self,
+        name: str,
+        ) -> bool:
+        '''Delete a design strip.  Returns True on success.'''
+        return self.SapModel.DesignConcreteSlab.DesignStrip.Delete(name) == 0
 
     def model_designed(self,
                        type_: str='Concrete',

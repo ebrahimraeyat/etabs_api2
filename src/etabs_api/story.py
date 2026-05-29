@@ -359,3 +359,80 @@ class Story:
             self.etabs.apply_cfactors_to_edb(data, d)
             self.SapModel.File.Save()
             self.SapModel.File.OpenFile(str(asli_file_path))
+
+    # --- Direct COM wrappers for cStory ---
+
+    def get_name_list(self):
+        '''Returns list of all story names.'''
+        ret = self.SapModel.Story.GetNameList()
+        if ret[-1] != 0:
+            return []
+        return list(ret[1])
+
+    def get_guid(self, story_name: str):
+        ret = self.SapModel.Story.GetGUID(story_name)
+        if ret[-1] != 0:
+            return None
+        return ret[0]
+
+    def set_guid(self, story_name: str, guid: str) -> int:
+        return self.SapModel.Story.SetGUID(story_name, guid)
+
+    def get_height(self, story_name: str) -> float:
+        ret = self.SapModel.Story.GetHeight(story_name)
+        if ret[-1] != 0:
+            return None
+        return ret[0]
+
+    def set_height(self, story_name: str, height: float) -> int:
+        return self.SapModel.Story.SetHeight(story_name, height)
+
+    def set_elevation(self, story_name: str, elevation: float) -> int:
+        return self.SapModel.Story.SetElevation(story_name, elevation)
+
+    def get_master_story(self, story_name: str):
+        '''Returns (is_master, similar_to) for a story.'''
+        ret = self.SapModel.Story.GetMasterStory(story_name)
+        if ret[-1] != 0:
+            return None
+        return ret[0], ret[1]  # is_master, similar_to
+
+    def set_master_story(self, story_name: str, is_master: bool) -> int:
+        return self.SapModel.Story.SetMasterStory(story_name, is_master)
+
+    def get_similar_to(self, story_name: str):
+        ret = self.SapModel.Story.GetSimilarTo(story_name)
+        if ret[-1] != 0:
+            return None
+        return ret[0]
+
+    def set_similar_to(self, story_name: str, similar_to: str) -> int:
+        return self.SapModel.Story.SetSimilarTo(story_name, similar_to)
+
+    def get_splice(self, story_name: str):
+        '''Returns (splice_above, splice_height) for a story.'''
+        ret = self.SapModel.Story.GetSplice(story_name)
+        if ret[-1] != 0:
+            return None
+        return ret[0], ret[1]
+
+    def set_splice(self, story_name: str, splice_above: bool, splice_height: float) -> int:
+        return self.SapModel.Story.SetSplice(story_name, splice_above, splice_height)
+
+    def get_stories(self):
+        '''
+        Returns full story data:
+        (num_stories, story_names, elevations, heights, is_master, similar_to, splice_above, splice_heights).
+        '''
+        ret = self.SapModel.Story.GetStories_2()
+        if ret[-1] != 0:
+            return None
+        return ret[:-1]
+
+    def set_stories(self, num_stories: int, story_names: list, elevations: list,
+                    heights: list, is_master: list, similar_to: list,
+                    splice_above: list, splice_heights: list) -> int:
+        return self.SapModel.Story.SetStories_2(num_stories, story_names, elevations,
+                                                  heights, is_master, similar_to,
+                                                  splice_above, splice_heights)
+

@@ -193,5 +193,126 @@ class Material:
         self.etabs.set_current_unit('kgf', 'm')
         self.SapModel.PropMaterial.SetWeightAndMass(name, 1, 7850)
 
-    
-        
+    def change_name(self, name: str, new_name: str) -> int:
+        return self.SapModel.PropMaterial.ChangeName(name, new_name)
+
+    def count(self, mat_type: int = 0) -> int:
+        '''
+        mat_type: 0=All, 1=Steel, 2=Concrete, 6=Rebar, ...
+        '''
+        return self.SapModel.PropMaterial.Count(mat_type)
+
+    def delete(self, name: str) -> int:
+        return self.SapModel.PropMaterial.Delete(name)
+
+    def get_name_list(self, mat_type: int = 0):
+        '''
+        mat_type: 0=All, 1=Steel, 2=Concrete, 6=Rebar, ...
+        Returns list of material names.
+        '''
+        ret = self.SapModel.PropMaterial.GetNameList(mat_type)
+        if ret[-1] != 0:
+            return []
+        return list(ret[1])
+
+    def get_type_oapi(self, name: str):
+        '''Returns material type integer (1=Steel, 2=Concrete, 6=Rebar, ...).'''
+        ret = self.SapModel.PropMaterial.GetTypeOAPI(name)
+        if ret[-1] != 0:
+            return None
+        return ret[0]
+
+    def get_mp_isotropic(self, name: str):
+        '''Returns (E, nu, alpha) for an isotropic material.'''
+        ret = self.SapModel.PropMaterial.GetMPIsotropic(name)
+        if ret[-1] != 0:
+            return None
+        return ret[0], ret[1], ret[2]  # e, nu, alpha
+
+    def set_mp_isotropic(self, name: str, e: float, nu: float, a: float) -> int:
+        return self.SapModel.PropMaterial.SetMPIsotropic(name, e, nu, a)
+
+    def get_weight_and_mass(self, name: str):
+        '''
+        Returns (my_type, value1, value2).
+        my_type 1 = weight per unit volume; my_type 2 = mass per unit volume.
+        '''
+        ret = self.SapModel.PropMaterial.GetWeightAndMass(name)
+        if ret[-1] != 0:
+            return None
+        return ret[0], ret[1], ret[2]
+
+    def set_weight_and_mass(self, name: str, my_type: int, value: float) -> int:
+        '''
+        my_type 1 = weight per unit volume; my_type 2 = mass per unit volume.
+        '''
+        return self.SapModel.PropMaterial.SetWeightAndMass(name, my_type, value)
+
+    def get_damping(self, name: str):
+        '''Returns (modal_ratio, viscous_mass, viscous_stiff, hysteretic_mass).'''
+        ret = self.SapModel.PropMaterial.GetDamping(name)
+        if ret[-1] != 0:
+            return None
+        return ret[0], ret[1], ret[2], ret[3]
+
+    def set_damping(self, name: str, modal_ratio: float, viscous_mass: float,
+                    viscous_stiff: float, hysteretic_mass: float) -> int:
+        return self.SapModel.PropMaterial.SetDamping(name, modal_ratio, viscous_mass, viscous_stiff, hysteretic_mass)
+
+    def get_oconcrete(self, name: str):
+        '''Returns full concrete material properties tuple.'''
+        ret = self.SapModel.PropMaterial.GetOConcrete(name)
+        if ret[-1] != 0:
+            return None
+        return ret[:-1]  # (fc, is_lightweight, fcs_factor, ss_type, ss_hys_type, strain_at_fc, strain_ult)
+
+    def set_oconcrete(self, name: str, fc: float, is_lightweight: bool = False,
+                      fcs_factor: float = 1, ss_type: int = 2, ss_hys_type: int = 4,
+                      strain_at_fc: float = 0.002219, strain_ult: float = 0.005) -> int:
+        return self.SapModel.PropMaterial.SetOConcrete(name, fc, is_lightweight, fcs_factor,
+                                                        ss_type, ss_hys_type, strain_at_fc, strain_ult)
+
+    def get_orebar(self, name: str):
+        '''Returns (fy, fu, fy_reduced, fu_reduced, ...) for a rebar material.'''
+        ret = self.SapModel.PropMaterial.GetORebar(name)
+        if ret[-1] != 0:
+            return None
+        return ret[:-1]
+
+    def set_orebar(self, name: str, fy: float, fu: float, fy_r: float, fu_r: float,
+                   strain_at_hc: int = 1, strain_ult_type: int = 1,
+                   strain_at_fy: float = 0.01, strain_ult: float = 0.09,
+                   final_slope: bool = False, e0: float = 0) -> int:
+        return self.SapModel.PropMaterial.SetORebar(name, fy, fu, fy_r, fu_r, strain_at_hc,
+                                                     strain_ult_type, strain_at_fy, strain_ult,
+                                                     final_slope, e0)
+
+    def get_osteel(self, name: str):
+        '''Returns (fy, fu, fy_reduced, fu_reduced, ...) for a steel material.'''
+        ret = self.SapModel.PropMaterial.GetOSteel(name)
+        if ret[-1] != 0:
+            return None
+        return ret[:-1]
+
+    def set_osteel(self, name: str, fy: float, fu: float, fy_r: float, fu_r: float,
+                   strain_at_hc: int = 1, strain_ult_type: int = 1,
+                   strain_at_fy: float = 0.015, strain_ult: float = 0.11) -> int:
+        return self.SapModel.PropMaterial.SetOSteel(name, fy, fu, fy_r, fu_r, strain_at_hc,
+                                                     strain_ult_type, strain_at_fy, strain_ult)
+
+    def get_mass_source(self):
+        '''Returns current mass source settings.'''
+        ret = self.SapModel.PropMaterial.GetMassSource_1()
+        if ret[-1] != 0:
+            return None
+        return ret[:-1]
+
+    def set_mass_source(self, my_type: int, load_pats=None, sf=None) -> int:
+        '''
+        my_type: 1=from elements, 2=from loads, 3=from elements and loads.
+        '''
+        if load_pats is None:
+            load_pats = []
+        if sf is None:
+            sf = []
+        return self.SapModel.PropMaterial.SetMassSource_1(my_type, len(load_pats), load_pats, sf)

@@ -113,6 +113,80 @@ def test_get_frame_steel_fy_fu():
     assert math.isclose(fy, 2400, abs_tol=1)
     assert math.isclose(fu, 4200, abs_tol=1)
 
+@open_etabs_file('shayesteh.EDB')
+def test_count():
+    n = etabs.material.count()
+    assert n > 0
+    n_conc = etabs.material.count(mat_type=2)
+    assert n_conc >= 1
+
+@open_etabs_file('shayesteh.EDB')
+def test_get_name_list():
+    names = etabs.material.get_name_list()
+    assert len(names) > 0
+    conc_names = etabs.material.get_name_list(mat_type=2)
+    assert 'CONC' in conc_names
+
+@open_etabs_file('shayesteh.EDB')
+def test_get_type_oapi():
+    t = etabs.material.get_type_oapi('CONC')
+    assert t == 2  # Concrete
+    t = etabs.material.get_type_oapi('RMAT')
+    assert t == 6  # Rebar
+
+@open_etabs_file('shayesteh.EDB')
+def test_get_mp_isotropic():
+    etabs.set_current_unit('N', 'mm')
+    e, nu, alpha = etabs.material.get_mp_isotropic('CONC')
+    assert e > 0
+    assert 0 < nu < 0.5
+
+@open_etabs_file('shayesteh.EDB')
+def test_set_mp_isotropic():
+    etabs.set_current_unit('N', 'mm')
+    ret = etabs.material.set_mp_isotropic('CONC', 28000, 0.2, 1e-5)
+    assert ret == 0
+    e, nu, _ = etabs.material.get_mp_isotropic('CONC')
+    assert math.isclose(e, 28000, rel_tol=1e-3)
+
+@open_etabs_file('shayesteh.EDB')
+def test_get_weight_and_mass():
+    etabs.set_current_unit('kgf', 'm')
+    my_type, val1, val2 = etabs.material.get_weight_and_mass('CONC')
+    assert my_type in (1, 2)
+    assert val1 > 0
+
+@open_etabs_file('shayesteh.EDB')
+def test_get_oconcrete():
+    etabs.set_current_unit('N', 'mm')
+    props = etabs.material.get_oconcrete('CONC')
+    assert props is not None
+    fc = props[0]
+    assert fc > 0
+
+@open_etabs_file('shayesteh.EDB')
+def test_get_orebar():
+    etabs.set_current_unit('N', 'mm')
+    props = etabs.material.get_orebar('RMAT')
+    assert props is not None
+    fy = props[0]
+    assert fy > 0
+
+@open_etabs_file('shayesteh.EDB')
+def test_change_name_and_delete():
+    # add a temp material, rename it, then delete it
+    etabs.material.add_material('temp_mat_xyz', 8)  # Other
+    names_before = etabs.material.get_name_list()
+    assert 'temp_mat_xyz' in names_before
+    etabs.material.change_name('temp_mat_xyz', 'temp_mat_xyz2')
+    names = etabs.material.get_name_list()
+    assert 'temp_mat_xyz2' in names
+    assert 'temp_mat_xyz' not in names
+    ret = etabs.material.delete('temp_mat_xyz2')
+    assert ret == 0
+    names = etabs.material.get_name_list()
+    assert 'temp_mat_xyz2' not in names
+
 if __name__ == '__main__':
     from pathlib import Path
     etabs_api = Path(__file__).parent.parent

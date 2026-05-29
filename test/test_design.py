@@ -30,6 +30,39 @@ def test_get_code_string():
     assert code_string == "ACI318_08_IBC2009"
 
 @open_etabs_file('shayesteh.EDB')
+def test_get_code_string_special_cases():
+    """Test get_code_string for AS, NZS and AISC special-case codes."""
+    design = etabs.design
+    assert design.get_code_string(code="AS 3600-09") == "AS_3600_09"
+    assert design.get_code_string(code="AS 4100-1998") == "Australian_AS4100_98"
+    assert design.get_code_string(code="AS 4100:2020") == "Australian_AS4100_2020"
+    assert design.get_code_string(code="NZS 3404-97") == "NewZealand_NZS3404_97"
+    assert design.get_code_string(code="AISC 360-05 IBC2006") == "AISC360_05_IBC2006"
+    assert design.get_code_string(code="ACI 318-14") == "ACI318_14"
+    assert design.get_code_string(code="AISC 360-16") == "AISC360_16"
+
+@open_etabs_file('shayesteh.EDB')
+def test_get_overwrite():
+    """get_overwrite returns (value, prog_det) tuple via the active concrete code."""
+    etabs.SapModel.DesignConcrete.SetCode("ACI 318-14")
+    beam_names, column_names = etabs.frame_obj.get_beams_columns(type_=2)
+    name = (beam_names + column_names)[0]
+    result = etabs.design.get_overwrite(name, 1, type_='Concrete')
+    assert result is not None
+    value, prog_det = result
+    assert isinstance(value, float)
+    assert isinstance(prog_det, bool)
+
+@open_etabs_file('shayesteh.EDB')
+def test_get_preference():
+    """get_preference returns a float for the active concrete code."""
+    etabs.SapModel.DesignConcrete.SetCode("ACI 318-14")
+    # item 1 is Time history design (0=envelopes, 1=step-by-step) for ACI 318-14
+    result = etabs.design.get_preference(1, type_='Concrete')
+    assert result is not None
+    assert isinstance(result, float)
+
+@open_etabs_file('shayesteh.EDB')
 def test_set_phi_joint_shear_aci19():
     phi_joint_shear = 0.87
     etabs.SapModel.DesignConcrete.SetCode("ACI 318-19")
@@ -138,7 +171,7 @@ def test_get_deflection_of_beams_console2():
 
 @open_etabs_file('madadi.EDB')
 def test_get_deflection_check_result():
-    import design
+    from etabs_api import design
     text = design.get_deflection_check_result(
         -1.8,
         -2.4,
@@ -161,6 +194,148 @@ def test_get_concrete_columns_pmm_table():
     df = etabs.design.get_concrete_columns_pmm_table()
     assert df is not None
     assert isinstance(df, pd.DataFrame)
+
+@open_etabs_file('shayesteh.EDB')
+def test_set_code():
+    etabs.design.set_code("ACI 318-14", type_='Concrete')
+    code = etabs.SapModel.DesignConcrete.GetCode()[0]
+    assert code == "ACI 318-14"
+
+@open_etabs_file('shayesteh.EDB')
+def test_get_results_available():
+    result = etabs.design.get_results_available(type_='Concrete')
+    assert isinstance(result, bool)
+
+@open_etabs_file('shayesteh.EDB')
+def test_get_design_section():
+    etabs.SapModel.DesignConcrete.SetCode("ACI 318-14")
+    beam_names, _ = etabs.frame_obj.get_beams_columns(type_=2)
+    name = beam_names[0]
+    section = etabs.design.get_design_section(name, type_='Concrete')
+    assert section is not None
+    assert isinstance(section, str)
+
+@open_etabs_file('shayesteh.EDB')
+def test_set_design_section():
+    etabs.SapModel.DesignConcrete.SetCode("ACI 318-14")
+    beam_names, _ = etabs.frame_obj.get_beams_columns(type_=2)
+    name = beam_names[0]
+    current_section = etabs.design.get_design_section(name, type_='Concrete')
+    result = etabs.design.set_design_section(
+        name, current_section, last_analysis=True, type_='Concrete',
+    )
+    assert result is True
+
+@open_etabs_file('shayesteh.EDB')
+def test_set_combo_strength():
+    combos = etabs.SapModel.RespCombo.GetNameList()[1]
+    if combos:
+        result = etabs.design.set_combo_strength(combos[0], True, type_='Concrete')
+        assert result is True
+
+@open_etabs_file('madadi.EDB')
+def test_get_summary_results_beam():
+    etabs.run_analysis()
+    etabs.start_design()
+    beam_names, _ = etabs.frame_obj.get_beams_columns(type_=2)
+    name = beam_names[0]
+    df = etabs.design.get_summary_results_beam(name)
+    assert df is not None
+    assert isinstance(df, pd.DataFrame)
+    assert 'TopArea' in df.columns
+    assert 'BotArea' in df.columns
+
+@open_etabs_file('madadi.EDB')
+def test_get_summary_results_column():
+    etabs.run_analysis()
+    etabs.start_design()
+    _, column_names = etabs.frame_obj.get_beams_columns(type_=2)
+    name = column_names[0]
+    df = etabs.design.get_summary_results_column(name)
+    assert df is not None
+    assert isinstance(df, pd.DataFrame)
+    assert 'PMMRatio' in df.columns
+
+@open_etabs_file('madadi.EDB')
+def test_get_summary_results_joint():
+    etabs.run_analysis()
+    etabs.start_design()
+    _, column_names = etabs.frame_obj.get_beams_columns(type_=2)
+    name = column_names[0]
+    df = etabs.design.get_summary_results_joint(name)
+    # May be None if no joint design results exist; just check type
+    assert df is None or isinstance(df, pd.DataFrame)
+
+@open_etabs_file('shayesteh.EDB')
+def test_get_rebar_prefs_beam():
+    etabs.SapModel.DesignConcrete.SetCode("ACI 318-14")
+    result = etabs.design.get_rebar_prefs_beam(1)
+    assert result is not None
+    assert isinstance(result, str)
+
+@open_etabs_file('shayesteh.EDB')
+def test_get_rebar_prefs_column():
+    etabs.SapModel.DesignConcrete.SetCode("ACI 318-14")
+    result = etabs.design.get_rebar_prefs_column(1)
+    assert result is not None
+    assert isinstance(result, str)
+
+# ------------------------------------------------------------------ #
+#  Slab design / DesignStrip tests                                    #
+# ------------------------------------------------------------------ #
+
+@open_etabs_file('shayesteh.EDB')
+def test_get_design_strip_names():
+    names = etabs.design.get_design_strip_names()
+    assert isinstance(names, list)
+
+@open_etabs_file('shayesteh.EDB')
+def test_get_design_strip():
+    names = etabs.design.get_design_strip_names()
+    if not names:
+        return
+    df = etabs.design.get_design_strip(names[0])
+    assert df is not None
+    assert isinstance(df, pd.DataFrame)
+    assert 'Point' in df.columns
+    assert 'GlobalX' in df.columns
+
+@open_etabs_file('shayesteh.EDB')
+def test_get_design_strip_include_type():
+    names = etabs.design.get_design_strip_names()
+    if not names:
+        return
+    df = etabs.design.get_design_strip(names[0], include_type=True)
+    assert df is not None
+    assert isinstance(df, pd.DataFrame)
+    assert 'DesignType' in df.columns
+
+@open_etabs_file('shayesteh.EDB')
+def test_get_slab_flexure_and_shear():
+    etabs.start_slab_design()
+    df = etabs.design.get_slab_flexure_and_shear()
+    assert df is None or isinstance(df, pd.DataFrame)
+    if df is not None:
+        assert 'FTopArea' in df.columns
+        assert 'FBotArea' in df.columns
+
+@open_etabs_file('shayesteh.EDB')
+def test_get_slab_summary_results_flexure_and_shear():
+    etabs.start_slab_design()
+    df = etabs.design.get_slab_summary_results_flexure_and_shear()
+    assert df is None or isinstance(df, pd.DataFrame)
+    if df is not None:
+        assert 'SpanID' in df.columns
+        assert 'Status' in df.columns
+
+@open_etabs_file('shayesteh.EDB')
+def test_get_slab_summary_results_span_definition():
+    etabs.start_slab_design()
+    df = etabs.design.get_slab_summary_results_span_definition()
+    assert df is None or isinstance(df, pd.DataFrame)
+    if df is not None:
+        assert 'SpanLength' in df.columns
+        assert 'DesignStripName' in df.columns
 
 if __name__ == '__main__':
     test_get_deflection_of_beams_console()

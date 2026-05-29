@@ -480,3 +480,149 @@ class PropFrame:
         fc_below = self.get_fc(sec_name=below_sec)
         fc_above = self.get_fc(sec_name=above_sec)
         return fc_above > fc_below, (fc_above, fc_below)
+
+    # --- Direct COM wrappers for cPropFrame ---
+
+    def change_name(self, name: str, new_name: str) -> int:
+        return self.SapModel.PropFrame.ChangeName(name, new_name)
+
+    def count(self) -> int:
+        return self.SapModel.PropFrame.Count()
+
+    def delete(self, name: str) -> int:
+        return self.SapModel.PropFrame.Delete(name)
+
+    def get_name_list(self):
+        ret = self.SapModel.PropFrame.GetNameList()
+        if ret[-1] != 0:
+            return []
+        return list(ret[1])
+
+    def get_type_oapi(self, name: str):
+        '''Returns section type integer.'''
+        ret = self.SapModel.PropFrame.GetTypeOAPI(name)
+        if ret[-1] != 0:
+            return None
+        return ret[0]
+
+    def get_modifiers(self, name: str):
+        '''Returns property modifiers tuple for a section.'''
+        ret = self.SapModel.PropFrame.GetModifiers(name)
+        if ret[-1] != 0:
+            return None
+        return list(ret[0])  # list of 8 modifiers
+
+    def set_modifiers(self, name: str, modifiers: list) -> int:
+        return self.SapModel.PropFrame.SetModifiers(name, modifiers)
+
+    def get_rectangle(self, name: str):
+        '''Returns (t3, t2, color, notes, guid) for a rectangular section.'''
+        ret = self.SapModel.PropFrame.GetRectangle(name)
+        if ret[-1] != 0:
+            return None
+        return ret[:-1]
+
+    def set_rectangle(self, name: str, t3: float, t2: float,
+                      mat_prop: str = 'Default', color: int = -1,
+                      notes: str = '', guid: str = '') -> int:
+        return self.SapModel.PropFrame.SetRectangle(name, t3, t2, mat_prop, color, notes, guid)
+
+    def get_circle(self, name: str):
+        '''Returns (t3, color, notes, guid) for a circular section.'''
+        ret = self.SapModel.PropFrame.GetCircle(name)
+        if ret[-1] != 0:
+            return None
+        return ret[:-1]
+
+    def set_circle(self, name: str, t3: float, mat_prop: str = 'Default',
+                   color: int = -1, notes: str = '', guid: str = '') -> int:
+        return self.SapModel.PropFrame.SetCircle(name, t3, mat_prop, color, notes, guid)
+
+    def get_i_section(self, name: str):
+        '''Returns I-section dimensions.'''
+        ret = self.SapModel.PropFrame.GetISection(name)
+        if ret[-1] != 0:
+            return None
+        return ret[:-1]
+
+    def set_i_section(self, name: str, t3: float, t2: float, tf: float, tw: float,
+                      t2b: float = 0, tfb: float = 0, mat_prop: str = 'Default',
+                      color: int = -1, notes: str = '', guid: str = '') -> int:
+        return self.SapModel.PropFrame.SetISection(name, t3, t2, tf, tw, t2b, tfb,
+                                                    mat_prop, color, notes, guid)
+
+    def get_pipe(self, name: str):
+        '''Returns (od, t, color, notes, guid) for a pipe section.'''
+        ret = self.SapModel.PropFrame.GetPipe(name)
+        if ret[-1] != 0:
+            return None
+        return ret[:-1]
+
+    def set_pipe(self, name: str, od: float, t: float,
+                 mat_prop: str = 'Default', color: int = -1,
+                 notes: str = '', guid: str = '') -> int:
+        return self.SapModel.PropFrame.SetPipe(name, od, t, mat_prop, color, notes, guid)
+
+    def get_tube(self, name: str):
+        '''Returns (t3, t2, tf, tw, color, notes, guid) for a tube (HSS) section.'''
+        ret = self.SapModel.PropFrame.GetTube(name)
+        if ret[-1] != 0:
+            return None
+        return ret[:-1]
+
+    def set_tube(self, name: str, t3: float, t2: float, tf: float, tw: float,
+                 mat_prop: str = 'Default', color: int = -1,
+                 notes: str = '', guid: str = '') -> int:
+        return self.SapModel.PropFrame.SetTube(name, t3, t2, tf, tw, mat_prop, color, notes, guid)
+
+    def get_material_of_section(self, name: str):
+        '''Returns material name for a frame section.'''
+        ret = self.SapModel.PropFrame.GetMaterial(name)
+        if ret[-1] != 0:
+            return None
+        return ret[0]
+
+    def set_material_of_section(self, name: str, mat_prop: str) -> int:
+        return self.SapModel.PropFrame.SetMaterial(name, mat_prop)
+
+    def get_rebar_beam(self, name: str):
+        '''Returns rebar data for a beam section.'''
+        ret = self.SapModel.PropFrame.GetRebarBeam(name)
+        if ret[-1] != 0:
+            return None
+        return ret[:-1]
+
+    def get_rebar_column(self, name: str):
+        '''Returns rebar data for a column section.'''
+        ret = self.SapModel.PropFrame.GetRebarColumn(name)
+        if ret[-1] != 0:
+            return None
+        return ret[:-1]
+
+    def get_sect_props(self, name: str):
+        '''Returns calculated section properties (area, torsion, I22, I33, ...).'''
+        ret = self.SapModel.PropFrame.GetSectProps(name)
+        if ret[-1] != 0:
+            return None
+        return ret[:-1]
+
+    def get_name_in_prop_file(self, name: str):
+        '''Returns the section name in the section database file.'''
+        ret = self.SapModel.PropFrame.GetNameInPropFile(name)
+        if ret[-1] != 0:
+            return None
+        return ret[0], ret[1]  # file_name, prop_name
+
+    def get_non_prismatic(self, name: str):
+        '''Returns non-prismatic section data.'''
+        ret = self.SapModel.PropFrame.GetNonPrismatic(name)
+        if ret[-1] != 0:
+            return None
+        return ret[:-1]
+
+    def get_all_frame_properties(self):
+        '''Returns all frame property names and their types.'''
+        ret = self.SapModel.PropFrame.GetAllFrameProperties()
+        if ret[-1] != 0:
+            return None
+        return list(ret[1]), list(ret[2])  # names, types

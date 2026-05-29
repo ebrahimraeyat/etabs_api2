@@ -11,6 +11,54 @@ sys.path.insert(0, str(etabs_api_path))
 from shayesteh import etabs, open_etabs_file
 
 @open_etabs_file('shayesteh.EDB')
+def test_count_prop_frame():
+    n = etabs.prop_frame.count()
+    assert n > 0
+
+@open_etabs_file('shayesteh.EDB')
+def test_get_name_list_prop_frame():
+    names = etabs.prop_frame.get_name_list()
+    assert len(names) > 0
+
+@open_etabs_file('shayesteh.EDB')
+def test_get_type_oapi_prop_frame():
+    names = etabs.prop_frame.get_name_list()
+    t = etabs.prop_frame.get_type_oapi(names[0])
+    assert t is not None
+
+@open_etabs_file('shayesteh.EDB')
+def test_get_material_of_section():
+    names = etabs.prop_frame.get_name_list()
+    mat = etabs.prop_frame.get_material_of_section(names[0])
+    assert mat is not None and len(mat) > 0
+
+@open_etabs_file('shayesteh.EDB')
+def test_get_modifiers():
+    names = etabs.prop_frame.get_name_list()
+    mods = etabs.prop_frame.get_modifiers(names[0])
+    assert mods is not None
+    assert len(mods) == 8
+
+@open_etabs_file('shayesteh.EDB')
+def test_get_all_frame_properties():
+    names, types = etabs.prop_frame.get_all_frame_properties()
+    assert len(names) > 0
+    assert len(names) == len(types)
+
+@open_etabs_file('shayesteh.EDB')
+def test_change_name_and_delete_prop_frame():
+    # create a temp rectangular section, rename, then delete
+    etabs.prop_frame.set_rectangle('TEMP_PROP_XYZ', 0.4, 0.4, mat_prop='CONC')
+    names = etabs.prop_frame.get_name_list()
+    assert 'TEMP_PROP_XYZ' in names
+    ret = etabs.prop_frame.change_name('TEMP_PROP_XYZ', 'TEMP_PROP_XYZ2')
+    assert ret == 0
+    names = etabs.prop_frame.get_name_list()
+    assert 'TEMP_PROP_XYZ2' in names
+    ret = etabs.prop_frame.delete('TEMP_PROP_XYZ2')
+    assert ret == 0
+
+@open_etabs_file('shayesteh.EDB')
 def test_create_concrete_beam():
     beam_name = 'B20X20'
     etabs.prop_frame.create_concrete_beam(beam_name, 'CONC', 200, 200, 'RMAT', 'RMAT-1', 400)

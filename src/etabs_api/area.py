@@ -852,6 +852,245 @@ class Area:
             i = j + 1
         return ret
 
+    def add_by_point(self, number_points: int, points: list,
+                     prop_name: str = 'Default', user_name: str = '') -> str:
+        ret = self.SapModel.AreaObj.AddByPoint(number_points, points, '', prop_name, user_name)
+        return ret[1]
+
+    def change_name(self, name: str, new_name: str) -> int:
+        return self.SapModel.AreaObj.ChangeName(name, new_name)
+
+    def count(self) -> int:
+        return self.SapModel.AreaObj.Count()
+
+    def delete_load_temperature(self, name: str, load_pat: str, item_type: int = 0) -> int:
+        return self.SapModel.AreaObj.DeleteLoadTemperature(name, load_pat, item_type)
+
+    def delete_load_uniform(self, name: str, load_pat: str, item_type: int = 0) -> int:
+        return self.SapModel.AreaObj.DeleteLoadUniform(name, load_pat, item_type)
+
+    def delete_load_uniform_to_frame(self, name: str, load_pat: str, item_type: int = 0) -> int:
+        return self.SapModel.AreaObj.DeleteLoadUniformToFrame(name, load_pat, item_type)
+
+    def delete_load_wind_pressure(self, name: str, load_pat: str, item_type: int = 0) -> int:
+        return self.SapModel.AreaObj.DeleteLoadWindPressure(name, load_pat, item_type)
+
+    def delete_mass(self, name: str, item_type: int = 0) -> int:
+        return self.SapModel.AreaObj.DeleteMass(name, item_type)
+
+    def delete_modifiers(self, name: str, item_type: int = 0) -> int:
+        return self.SapModel.AreaObj.DeleteModifiers(name, item_type)
+
+    def delete_spring(self, name: str, item_type: int = 0) -> int:
+        return self.SapModel.AreaObj.DeleteSpring(name, item_type)
+
+    def get_edge_constraint(self, name: str) -> bool:
+        return bool(self.SapModel.AreaObj.GetEdgeConstraint(name)[0])
+
+    def set_edge_constraint(self, name: str, constraint_exists: bool, item_type: int = 0) -> int:
+        return self.SapModel.AreaObj.SetEdgeConstraint(name, constraint_exists, item_type)
+
+    def get_elm(self, name: str):
+        ret = self.SapModel.AreaObj.GetElm(name)
+        return ret[0], list(ret[1])
+
+    def get_guid(self, name: str) -> str:
+        return self.SapModel.AreaObj.GetGUID(name)[0]
+
+    def set_guid(self, name: str, guid: str = '') -> int:
+        return self.SapModel.AreaObj.SetGUID(name, guid)
+
+    def get_load_temperature(self, name: str, item_type: int = 0) -> pd.DataFrame:
+        ret = self.SapModel.AreaObj.GetLoadTemperature(name, item_type)
+        if ret[-1] != 0 or ret[0] == 0:
+            return pd.DataFrame()
+        n = ret[0]
+        cols = ['AreaName', 'LoadPat', 'MyType', 'Value', 'PatternName']
+        data = {k: list(v)[:n] for k, v in zip(cols, ret[1:6])}
+        return pd.DataFrame(data)
+
+    def set_load_temperature(self, name: str, load_pat: str, my_type: int,
+                             value: float, pattern_name: str = '',
+                             replace: bool = True, item_type: int = 0) -> int:
+        return self.SapModel.AreaObj.SetLoadTemperature(name, load_pat, my_type, value,
+                                                        pattern_name, replace, item_type)
+
+    def get_load_uniform(self, name: str, item_type: int = 0) -> pd.DataFrame:
+        ret = self.SapModel.AreaObj.GetLoadUniform(name, item_type)
+        if ret[-1] != 0 or ret[0] == 0:
+            return pd.DataFrame()
+        n = ret[0]
+        cols = ['AreaName', 'LoadPat', 'CSys', 'Dir', 'Value']
+        data = {k: list(v)[:n] for k, v in zip(cols, ret[1:6])}
+        return pd.DataFrame(data)
+
+    def get_load_uniform_to_frame(self, name: str, item_type: int = 0) -> pd.DataFrame:
+        ret = self.SapModel.AreaObj.GetLoadUniformToFrame(name, item_type)
+        if ret[-1] != 0 or ret[0] == 0:
+            return pd.DataFrame()
+        n = ret[0]
+        cols = ['AreaName', 'LoadPat', 'CSys', 'Dir', 'Value', 'DistType']
+        data = {k: list(v)[:n] for k, v in zip(cols, ret[1:7])}
+        return pd.DataFrame(data)
+
+    def set_load_uniform_to_frame(self, name: str, load_pat: str, value: float,
+                                  dir_: int, dist_type: int,
+                                  replace: bool = True, csys: str = 'Global',
+                                  item_type: int = 0) -> int:
+        return self.SapModel.AreaObj.SetLoadUniformToFrame(name, load_pat, value, dir_,
+                                                           dist_type, replace, csys, item_type)
+
+    def get_load_wind_pressure(self, name: str, item_type: int = 0) -> pd.DataFrame:
+        ret = self.SapModel.AreaObj.GetLoadWindPressure(name, item_type)
+        if ret[-1] != 0 or ret[0] == 0:
+            return pd.DataFrame()
+        n = ret[0]
+        cols = ['AreaName', 'LoadPat', 'MyType', 'Cp']
+        data = {k: list(v)[:n] for k, v in zip(cols, ret[1:5])}
+        return pd.DataFrame(data)
+
+    def set_load_wind_pressure(self, name: str, load_pat: str, my_type: int,
+                               cp: float, item_type: int = 0) -> int:
+        return self.SapModel.AreaObj.SetLoadWindPressure(name, load_pat, my_type, cp, item_type)
+
+    def get_local_axes(self, name: str):
+        ret = self.SapModel.AreaObj.GetLocalAxes(name)
+        return ret[0], ret[1]
+
+    def set_local_axes(self, name: str, ang: float, item_type: int = 0) -> int:
+        return self.SapModel.AreaObj.SetLocalAxes(name, ang, item_type)
+
+    def get_mass(self, name: str) -> float:
+        return self.SapModel.AreaObj.GetMass(name)[0]
+
+    def set_mass(self, name: str, mass_over_l2: float, replace: bool = False, item_type: int = 0) -> int:
+        return self.SapModel.AreaObj.SetMass(name, mass_over_l2, replace, item_type)
+
+    def get_material_overwrite(self, name: str) -> str:
+        return self.SapModel.AreaObj.GetMaterialOverwrite(name)[0]
+
+    def set_material_overwrite(self, name: str, prop_name: str, item_type: int = 0) -> int:
+        return self.SapModel.AreaObj.SetMaterialOverwrite(name, prop_name, item_type)
+
+    def get_modifiers(self, name: str) -> list:
+        return list(self.SapModel.AreaObj.GetModifiers(name)[0])
+
+    def get_opening(self, name: str) -> bool:
+        return bool(self.SapModel.AreaObj.GetOpening(name)[0])
+
+    def set_opening(self, name: str, is_opening: bool, item_type: int = 0) -> int:
+        return self.SapModel.AreaObj.SetOpening(name, is_opening, item_type)
+
+    def get_points(self, name: str) -> list:
+        ret = self.SapModel.AreaObj.GetPoints(name)
+        return list(ret[1])
+
+    def get_property(self, name: str) -> str:
+        return self.SapModel.AreaObj.GetProperty(name)[0]
+
+    def set_property(self, name: str, prop_name: str, item_type: int = 0) -> int:
+        return self.SapModel.AreaObj.SetProperty(name, prop_name, item_type)
+
+    def get_selected(self, name: str) -> bool:
+        return bool(self.SapModel.AreaObj.GetSelected(name)[0])
+
+    def set_selected(self, name: str, selected: bool, item_type: int = 0) -> int:
+        return self.SapModel.AreaObj.SetSelected(name, selected, item_type)
+
+    def get_selected_edge(self, name: str) -> list:
+        ret = self.SapModel.AreaObj.GetSelectedEdge(name)
+        return list(ret[1])
+
+    def set_selected_edge(self, name: str, edge_num: int, selected: bool) -> int:
+        return self.SapModel.AreaObj.SetSelectedEdge(name, edge_num, selected)
+
+    def get_transformation_matrix(self, name: str, is_global: bool = True) -> list:
+        return list(self.SapModel.AreaObj.GetTransformationMatrix(name, is_global)[0])
+
+    def set_group_assign(self, name: str, group_name: str, remove: bool = False, item_type: int = 0) -> int:
+        return self.SapModel.AreaObj.SetGroupAssign(name, group_name, remove, item_type)
+
+    def get_group_assign(self, name: str) -> list:
+        return list(self.SapModel.AreaObj.GetGroupAssign(name)[1])
+
+    def get_design_orientation(self, name: str) -> int:
+        return self.SapModel.AreaObj.GetDesignOrientation(name)[0]
+
+    def get_name_list_on_story(self, story_name: str) -> list:
+        ret = self.SapModel.AreaObj.GetNameListOnStory(story_name)
+        return list(ret[1])
+
+    def get_diaphragm(self, name: str) -> str:
+        return self.SapModel.AreaObj.GetDiaphragm(name)[0]
+
+    def set_diaphragm(self, name: str, diaphragm_name: str) -> int:
+        return self.SapModel.AreaObj.SetDiaphragm(name, diaphragm_name)
+
+    def get_label_name_list(self) -> pd.DataFrame:
+        ret = self.SapModel.AreaObj.GetLabelNameList()
+        return pd.DataFrame({'Name': list(ret[1]), 'Label': list(ret[2]), 'Story': list(ret[3])})
+
+    def get_label_from_name(self, name: str):
+        ret = self.SapModel.AreaObj.GetLabelFromName(name)
+        return ret[0], ret[1]
+
+    def get_name_from_label(self, label: str, story: str) -> str:
+        return self.SapModel.AreaObj.GetNameFromLabel(label, story)[0]
+
+    def get_rebar_data_pier(self, name: str) -> pd.DataFrame:
+        ret = self.SapModel.AreaObj.GetRebarDataPier(name)
+        if ret[-1] != 0 or ret[0] == 0:
+            return pd.DataFrame()
+        n = ret[0]
+        cols = ['LayerID', 'LayerType', 'ClearCover', 'BarSizeName', 'BarArea',
+                'BarSpacing', 'NumberBars', 'Confined', 'EndZoneLength',
+                'EndZoneThickness', 'EndZoneOffset']
+        data = {k: list(v)[:n] for k, v in zip(cols, ret[1:12])}
+        return pd.DataFrame(data)
+
+    def get_rebar_data_spandrel(self, name: str) -> pd.DataFrame:
+        ret = self.SapModel.AreaObj.GetRebarDataSpandrel(name)
+        if ret[-1] != 0 or ret[0] == 0:
+            return pd.DataFrame()
+        n = ret[0]
+        cols = ['LayerID', 'LayerType', 'ClearCover', 'BarSizeIndex', 'BarArea',
+                'BarSpacing', 'NumberBars', 'Confined']
+        data = {k: list(v)[:n] for k, v in zip(cols, ret[1:9])}
+        return pd.DataFrame(data)
+
+    def get_all_areas(self) -> pd.DataFrame:
+        ret = self.SapModel.AreaObj.GetAllAreas()
+        if ret[-1] != 0 or ret[0] == 0:
+            return pd.DataFrame()
+        n = ret[0]
+        cols = ['Name', 'DesignOrientation', 'NumberBoundaryPts',
+                'PointDelimiter', 'PointNames', 'PointX', 'PointY', 'PointZ']
+        data = {k: list(v)[:n] for k, v in zip(cols, ret[1:9])}
+        return pd.DataFrame(data)
+
+    def get_pier(self, name: str) -> str:
+        return self.SapModel.AreaObj.GetPier(name)[0]
+
+    def get_spandrel(self, name: str) -> str:
+        return self.SapModel.AreaObj.GetSpandrel(name)[0]
+
+    def set_spandrel(self, name: str, spandrel_name: str, item_type: int = 0) -> int:
+        return self.SapModel.AreaObj.SetSpandrel(name, spandrel_name, item_type)
+
+    def get_spring_assignment(self, name: str) -> str:
+        return self.SapModel.AreaObj.GetSpringAssignment(name)[0]
+
+    def set_spring_assignment(self, name: str, spring_prop: str, item_type: int = 0) -> int:
+        return self.SapModel.AreaObj.SetSpringAssignment(name, spring_prop, item_type)
+
+    def get_offsets3(self, name: str) -> list:
+        ret = self.SapModel.AreaObj.GetOffsets3(name)
+        return list(ret[1])
+
+    def get_curved_edges(self, name: str):
+        ret = self.SapModel.AreaObj.GetCurvedEdges(name)
+        return ret[0], list(ret[1]), list(ret[2]), list(ret[3]), list(ret[4]), list(ret[5]), list(ret[6])
+
 
 def deck_plate_equivalent_height_according_to_volume(
         s,

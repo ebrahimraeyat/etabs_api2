@@ -416,13 +416,66 @@ class LoadPatterns:
         else:
             df = df2
         self.etabs.database.apply_data(table_key, df)
-        
 
+    # --- Direct COM wrappers for cLoadPatterns ---
 
+    def add(self, name: str, load_type: int, self_wt_multiplier: float = 0) -> int:
+        '''
+        Adds a new load pattern.
+        load_type: 1=Dead, 2=Super Dead, 3=Live, 4=Reducible Live,
+                   5=Seismic, 6=Wind, 7=Snow, 8=Other, etc.
+        '''
+        return self.SapModel.LoadPatterns.Add(name, load_type, self_wt_multiplier)
 
+    def change_name(self, name: str, new_name: str) -> int:
+        return self.SapModel.LoadPatterns.ChangeName(name, new_name)
 
-        
-        
+    def count(self) -> int:
+        return self.SapModel.LoadPatterns.Count()
+
+    def delete(self, name: str) -> int:
+        return self.SapModel.LoadPatterns.Delete(name)
+
+    def get_name_list(self):
+        ret = self.SapModel.LoadPatterns.GetNameList()
+        if ret[-1] != 0:
+            return []
+        return list(ret[1])
+
+    def get_load_type(self, name: str):
+        '''Returns the load type integer for a load pattern.'''
+        ret = self.SapModel.LoadPatterns.GetLoadType(name)
+        if ret[-1] != 0:
+            return None
+        return ret[0]
+
+    def set_load_type(self, name: str, load_type: int) -> int:
+        return self.SapModel.LoadPatterns.SetLoadType(name, load_type)
+
+    def get_self_wt_multiplier(self, name: str):
+        '''Returns self-weight multiplier for a load pattern.'''
+        ret = self.SapModel.LoadPatterns.GetSelfWTMultiplier(name)
+        if ret[-1] != 0:
+            return None
+        return ret[0]
+
+    def set_self_wt_multiplier(self, name: str, multiplier: float) -> int:
+        return self.SapModel.LoadPatterns.SetSelfWTMultiplier(name, multiplier)
+
+    def get_auto_seismic_code(self, name: str):
+        '''Returns the auto seismic code for a load pattern.'''
+        ret = self.SapModel.LoadPatterns.GetAutoSeismicCode(name)
+        if ret[-1] != 0:
+            return None
+        return ret[0]
+
+    def get_auto_wind_code(self, name: str):
+        '''Returns the auto wind code for a load pattern.'''
+        ret = self.SapModel.LoadPatterns.GetAutoWindCode(name)
+        if ret[-1] != 0:
+            return None
+        return ret[0]
+
 
     
 

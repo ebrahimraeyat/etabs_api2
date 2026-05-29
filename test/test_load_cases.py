@@ -15,6 +15,31 @@ def test_get_load_cases():
     assert len(load_case_names) == 22
 
 @open_etabs_file('shayesteh.EDB')
+def test_count_load_cases():
+    n = etabs.load_cases.count()
+    assert n > 0
+
+@open_etabs_file('shayesteh.EDB')
+def test_get_name_list_load_cases():
+    names = etabs.load_cases.get_name_list()
+    assert 'DEAD' in names
+
+@open_etabs_file('shayesteh.EDB')
+def test_get_type_oapi_load_case():
+    t = etabs.load_cases.get_type_oapi('DEAD')
+    assert t is not None
+
+@open_etabs_file('shayesteh.EDB')
+def test_change_name_and_delete_load_case():
+    etabs.SapModel.LoadCases.StaticLinear.SetCase('temp_lc_xyz')
+    etabs.load_cases.change_name('temp_lc_xyz', 'temp_lc_xyz2')
+    names = etabs.load_cases.get_name_list()
+    assert 'temp_lc_xyz2' in names
+    assert 'temp_lc_xyz' not in names
+    ret = etabs.load_cases.delete('temp_lc_xyz2')
+    assert ret == 0
+
+@open_etabs_file('shayesteh.EDB')
 def test_add_response_spectrum_loadcases():
     names = ['XX', 'YY']
     etabs.load_cases.add_response_spectrum_loadcases(names, .05)

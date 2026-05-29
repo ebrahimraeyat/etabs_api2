@@ -76,3 +76,6 @@ class View:
     
     def refresh_view(self):
         self.SapModel.View.RefreshView()
+
+    def refresh_window(self) -> int:
+        return self.SapModel.View.RefreshWindow()

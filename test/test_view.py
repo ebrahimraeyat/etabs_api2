@@ -33,6 +33,12 @@ def test_show_areas_and_frames_with_pier_and_story():
     assert len(ret[2]) == 9
     assert len(ret[5]) == 212
 
+@open_etabs_file('shayesteh.EDB')
+def test_refresh_window():
+    ret = etabs.view.refresh_window()
+    assert ret == 0
+
+
 if __name__ == '__main__':
     test_show_areas_and_frames_with_pier_and_story()
     # pytest.main([__file__, '-v', '--tb=short'])

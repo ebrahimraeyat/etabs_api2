@@ -157,6 +157,42 @@ def test_get_earthquake_values():
     ret = etabs.load_patterns.get_earthquake_values(names)
     np.testing.assert_allclose(ret, [0.15, 0.072, .072], rtol=0.001)
 
+@open_etabs_file('shayesteh.EDB')
+def test_count_load_patterns():
+    n = etabs.load_patterns.count()
+    assert n > 0
+
+@open_etabs_file('shayesteh.EDB')
+def test_get_name_list_load_patterns():
+    names = etabs.load_patterns.get_name_list()
+    assert 'DEAD' in names
+
+@open_etabs_file('shayesteh.EDB')
+def test_get_load_type():
+    t = etabs.load_patterns.get_load_type('DEAD')
+    assert t is not None
+
+@open_etabs_file('shayesteh.EDB')
+def test_get_self_wt_multiplier():
+    m = etabs.load_patterns.get_self_wt_multiplier('DEAD')
+    assert m is not None
+
+@open_etabs_file('shayesteh.EDB')
+def test_add_change_name_delete_load_pattern():
+    etabs.SapModel.SetModelIsLocked(False)
+    ret = etabs.load_patterns.add('TEMP_PAT_XYZ', 1)
+    assert ret == 0
+    names = etabs.load_patterns.get_name_list()
+    assert 'TEMP_PAT_XYZ' in names
+    ret = etabs.load_patterns.change_name('TEMP_PAT_XYZ', 'TEMP_PAT_XYZ2')
+    assert ret == 0
+    names = etabs.load_patterns.get_name_list()
+    assert 'TEMP_PAT_XYZ2' in names
+    ret = etabs.load_patterns.delete('TEMP_PAT_XYZ2')
+    assert ret == 0
+    names = etabs.load_patterns.get_name_list()
+    assert 'TEMP_PAT_XYZ2' not in names
+
 if __name__ == '__main__':
     import etabs_obj
     two_earthquakes = etabs_obj.EtabsModel(backup=True)

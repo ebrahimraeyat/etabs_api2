@@ -49,11 +49,11 @@ def etabs_model(
         if etabs.success:
             if version != 0 and etabs.etabs_main_version != version:
                 raise FileNotFoundError
-            filename = etabs.SapModel.GetModelFilename()
-            if not filename:
+            current_file = etabs.SapModel.GetModelFilename()
+            if not current_file:
                 open_model(etabs, filename)
-                filename = etabs.SapModel.GetModelFilename()
-            filepath = Path(filename)
+                current_file = etabs.SapModel.GetModelFilename()
+            filepath = Path(current_file)
             if f'test{version}.' in filepath.name:
                 return etabs, new_instance
             else:

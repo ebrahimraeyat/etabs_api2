@@ -155,3 +155,152 @@ class Results:
             elif dir_ == 'y':
                 V.append(abs(vys[i]) if absolute else vys[i])
         return V
+
+    # --- Direct COM wrappers for cAnalysisResults ---
+
+    def assembled_joint_mass(self, point_name: str, item_type_elm: int = 0):
+        '''Returns assembled joint mass results for a point.'''
+        ret = self.SapModel.Results.AssembledJointMass(point_name, item_type_elm)
+        if ret[-1] != 0:
+            return None
+        return ret
+
+    def base_react(self):
+        '''Returns (count, load_cases, step_types, step_nums, fx, fy, fz, mx, my, mz, gx, gy, gz).'''
+        ret = self.SapModel.Results.BaseReact()
+        if ret[-1] != 0:
+            return None
+        return ret
+
+    def base_react_with_centroid(self):
+        '''Returns base reaction results including centroid data.'''
+        ret = self.SapModel.Results.BaseReactWithCentroid()
+        if ret[-1] != 0:
+            return None
+        return ret
+
+    def frame_force(self, name: str, item_type_elm: int = 0):
+        '''
+        Returns frame force results for a frame object.
+        item_type_elm: 0=object, 1=element, 2=element by object.
+        '''
+        ret = self.SapModel.Results.FrameForce(name, item_type_elm)
+        if ret[-1] != 0:
+            return None
+        return ret
+
+    def frame_joint_force(self, name: str, item_type_elm: int = 0):
+        '''Returns joint force results for a frame object.'''
+        ret = self.SapModel.Results.FrameJointForce(name, item_type_elm)
+        if ret[-1] != 0:
+            return None
+        return ret
+
+    def joint_displ(self, name: str, item_type_elm: int = 0):
+        '''Returns joint displacement results.'''
+        ret = self.SapModel.Results.JointDispl(name, item_type_elm)
+        if ret[-1] != 0:
+            return None
+        return ret
+
+    def joint_react(self, name: str, item_type_elm: int = 0):
+        '''Returns joint reaction results.'''
+        ret = self.SapModel.Results.JointReact(name, item_type_elm)
+        if ret[-1] != 0:
+            return None
+        return ret
+
+    def joint_acc(self, name: str, item_type_elm: int = 0):
+        '''Returns joint acceleration results.'''
+        ret = self.SapModel.Results.JointAcc(name, item_type_elm)
+        if ret[-1] != 0:
+            return None
+        return ret
+
+    def joint_vel(self, name: str, item_type_elm: int = 0):
+        '''Returns joint velocity results.'''
+        ret = self.SapModel.Results.JointVel(name, item_type_elm)
+        if ret[-1] != 0:
+            return None
+        return ret
+
+    def modal_period(self):
+        '''Returns modal period results (count, load_cases, step_types, step_nums, periods).'''
+        ret = self.SapModel.Results.ModalPeriod()
+        if ret[-1] != 0:
+            return None
+        return ret
+
+    def modal_participating_mass_ratios(self):
+        '''
+        Returns modal participating mass ratios.
+        Tuple: (count, load_cases, step_types, step_nums, periods, ux, uy, uz, sum_ux, sum_uy, sum_uz, rx, ry, rz, sum_rx, sum_ry, sum_rz).
+        '''
+        ret = self.SapModel.Results.ModalParticipatingMassRatios()
+        if ret[-1] != 0:
+            return None
+        return ret
+
+    def modal_participation_factors(self):
+        '''Returns modal participation factors.'''
+        ret = self.SapModel.Results.ModalParticipationFactors()
+        if ret[-1] != 0:
+            return None
+        return ret
+
+    def area_force_shell(self, name: str, item_type_elm: int = 0):
+        '''Returns shell area force results.'''
+        ret = self.SapModel.Results.AreaForceShell(name, item_type_elm)
+        if ret[-1] != 0:
+            return None
+        return ret
+
+    def area_stress_shell(self, name: str, item_type_elm: int = 0):
+        '''Returns shell area stress results.'''
+        ret = self.SapModel.Results.AreaStressShell(name, item_type_elm)
+        if ret[-1] != 0:
+            return None
+        return ret
+
+    def section_cut_analysis(self, cut_name: str):
+        '''Returns section cut analysis results.'''
+        ret = self.SapModel.Results.SectionCutAnalysis(cut_name)
+        if ret[-1] != 0:
+            return None
+        return ret
+
+    def pier_force(self):
+        '''Returns pier force results for all piers.'''
+        ret = self.SapModel.Results.PierForce()
+        if ret[-1] != 0:
+            return None
+        return ret
+
+    def spandrel_force(self):
+        '''Returns spandrel force results for all spandrels.'''
+        ret = self.SapModel.Results.SpandrelForce()
+        if ret[-1] != 0:
+            return None
+        return ret
+
+    def story_drifts(self):
+        '''Returns story drift results.'''
+        ret = self.SapModel.Results.StoryDrifts()
+        if ret[-1] != 0:
+            return None
+        return ret
+
+    def joint_drifts(self):
+        '''Returns joint drift results.'''
+        ret = self.SapModel.Results.JointDrifts()
+        if ret[-1] != 0:
+            return None
+        return ret
+
+    def buckling_factor(self):
+        '''Returns buckling factor results.'''
+        ret = self.SapModel.Results.BucklingFactor()
+        if ret[-1] != 0:
+            return None
+        return ret
+
