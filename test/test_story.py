@@ -31,7 +31,8 @@ def test_get_master_story():
 def test_get_stories():
     result = etabs.story.get_stories()
     assert result is not None
-    names, elev, heights, is_master, similar_to, spliced, splice_above = result
+    # GetStories returns (count, names, elevations, heights, is_master, similar_to, splice_above, splice_height, retval)
+    names = list(result[1])
     assert len(names) > 0
 
 @open_etabs_file('shayesteh.EDB')

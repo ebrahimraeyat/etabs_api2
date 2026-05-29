@@ -419,13 +419,13 @@ class LoadPatterns:
 
     # --- Direct COM wrappers for cLoadPatterns ---
 
-    def add(self, name: str, load_type: int, self_wt_multiplier: float = 0) -> int:
+    def add(self, name: str, load_type: int, self_wt_multiplier: float = 0, add_analysis_case: bool = True) -> int:
         '''
         Adds a new load pattern.
         load_type: 1=Dead, 2=Super Dead, 3=Live, 4=Reducible Live,
                    5=Seismic, 6=Wind, 7=Snow, 8=Other, etc.
         '''
-        return self.SapModel.LoadPatterns.Add(name, load_type, self_wt_multiplier)
+        return self.SapModel.LoadPatterns.Add(name, load_type, self_wt_multiplier, add_analysis_case)
 
     def change_name(self, name: str, new_name: str) -> int:
         return self.SapModel.LoadPatterns.ChangeName(name, new_name)

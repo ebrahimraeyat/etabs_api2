@@ -152,9 +152,8 @@ def test_set_mp_isotropic():
 @open_etabs_file('shayesteh.EDB')
 def test_get_weight_and_mass():
     etabs.set_current_unit('kgf', 'm')
-    my_type, val1, val2 = etabs.material.get_weight_and_mass('CONC')
-    assert my_type in (1, 2)
-    assert val1 > 0
+    w, m = etabs.material.get_weight_and_mass('CONC')
+    assert w > 0
 
 @open_etabs_file('shayesteh.EDB')
 def test_get_oconcrete():
@@ -174,18 +173,28 @@ def test_get_orebar():
 
 @open_etabs_file('shayesteh.EDB')
 def test_change_name_and_delete():
-    # add a temp material, rename it, then delete it
-    etabs.material.add_material('temp_mat_xyz', 8)  # Other
+    # Clean up any leftovers from prior runs (use overwrite+delete for robustness)
+    etabs.SapModel.SetModelIsLocked(False)
+    for nm in ('temp_mat_aaa', 'temp_mat_bbb'):
+        etabs.SapModel.PropMaterial.SetMaterial(nm, 1)  # overwrite as Steel so Delete works
+        etabs.SapModel.SetModelIsLocked(False)
+        etabs.material.delete(nm)
+    # add a temp Steel material, rename it, then delete it
+    etabs.SapModel.SetModelIsLocked(False)
+    etabs.SapModel.PropMaterial.SetMaterial('temp_mat_aaa', 1)  # Steel (type 1 is deletable)
     names_before = etabs.material.get_name_list()
-    assert 'temp_mat_xyz' in names_before
-    etabs.material.change_name('temp_mat_xyz', 'temp_mat_xyz2')
+    assert 'temp_mat_aaa' in names_before
+    etabs.SapModel.SetModelIsLocked(False)
+    ret_cn = etabs.material.change_name('temp_mat_aaa', 'temp_mat_bbb')
+    assert ret_cn == 0
     names = etabs.material.get_name_list()
-    assert 'temp_mat_xyz2' in names
-    assert 'temp_mat_xyz' not in names
-    ret = etabs.material.delete('temp_mat_xyz2')
+    assert 'temp_mat_bbb' in names
+    assert 'temp_mat_aaa' not in names
+    etabs.SapModel.SetModelIsLocked(False)
+    ret = etabs.material.delete('temp_mat_bbb')
     assert ret == 0
     names = etabs.material.get_name_list()
-    assert 'temp_mat_xyz2' not in names
+    assert 'temp_mat_bbb' not in names
 
 if __name__ == '__main__':
     from pathlib import Path

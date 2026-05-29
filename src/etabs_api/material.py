@@ -234,13 +234,12 @@ class Material:
 
     def get_weight_and_mass(self, name: str):
         '''
-        Returns (my_type, value1, value2).
-        my_type 1 = weight per unit volume; my_type 2 = mass per unit volume.
+        Returns (w, m) — unit weight and mass per unit volume.
         '''
         ret = self.SapModel.PropMaterial.GetWeightAndMass(name)
         if ret[-1] != 0:
             return None
-        return ret[0], ret[1], ret[2]
+        return ret[0], ret[1]
 
     def set_weight_and_mass(self, name: str, my_type: int, value: float) -> int:
         '''

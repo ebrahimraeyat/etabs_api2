@@ -47,7 +47,7 @@ def etabs_model(
     try:
         etabs = etabs_obj.EtabsModel(backup=False, software=software)
         if etabs.success:
-            if version != 0 and etabs.etabs_main_version != version:
+            if version != 0 and getattr(etabs, 'etabs_main_version', 0) != version:
                 raise FileNotFoundError
             current_file = etabs.SapModel.GetModelFilename()
             if not current_file:

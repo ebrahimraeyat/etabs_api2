@@ -79,7 +79,12 @@ class SelectObj:
         self.SapModel.SelectObj.PreviousSelection()
 
     def select_all(self) -> int:
+        '''Selects all objects.'''
         return self.SapModel.SelectObj.All()
+
+    def select_all_by_type(self, obj_type: int) -> int:
+        '''Selects all objects of a given type. obj_type: 1=point, 2=frame, 3=cable, 4=tendon, 5=area, 6=solid, 7=link.'''
+        return self.SapModel.SelectObj.All(obj_type)
 
     def select_group(self, name: str) -> int:
         return self.SapModel.SelectObj.Group(name)

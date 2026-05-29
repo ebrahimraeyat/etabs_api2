@@ -48,7 +48,7 @@ def test_get_previous_selection():
 
 @open_etabs_file('shayesteh.EDB')
 def test_select_all():
-    ret = etabs.select_obj.select_all(1)  # 1 = points
+    ret = etabs.select_obj.select_all()
     assert ret == 0
 
 @open_etabs_file('shayesteh.EDB')
@@ -58,7 +58,7 @@ def test_select_group():
 
 @open_etabs_file('shayesteh.EDB')
 def test_invert_selection():
-    etabs.select_obj.select_all(2)  # select all frames
+    etabs.select_obj.select_all()
     ret = etabs.select_obj.invert_selection()
     assert ret == 0
 

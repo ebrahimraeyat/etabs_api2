@@ -1,5 +1,5 @@
 import sys
-from collections import Iterable
+from collections.abc import Iterable
 from pathlib import Path
 import pytest
 

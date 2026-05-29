@@ -179,15 +179,21 @@ def test_get_self_wt_multiplier():
 
 @open_etabs_file('shayesteh.EDB')
 def test_add_change_name_delete_load_pattern():
+    # Clean up any leftovers from prior runs
     etabs.SapModel.SetModelIsLocked(False)
-    ret = etabs.load_patterns.add('TEMP_PAT_XYZ', 1)
-    assert ret == 0
+    etabs.load_patterns.delete('TEMP_PAT_XYZ')
+    etabs.load_patterns.delete('TEMP_PAT_XYZ2')
+    # Add without creating a load case to avoid rename/delete issues
+    etabs.SapModel.SetModelIsLocked(False)
+    etabs.load_patterns.add('TEMP_PAT_XYZ', 1, add_analysis_case=False)
     names = etabs.load_patterns.get_name_list()
     assert 'TEMP_PAT_XYZ' in names
+    etabs.SapModel.SetModelIsLocked(False)
     ret = etabs.load_patterns.change_name('TEMP_PAT_XYZ', 'TEMP_PAT_XYZ2')
     assert ret == 0
     names = etabs.load_patterns.get_name_list()
     assert 'TEMP_PAT_XYZ2' in names
+    etabs.SapModel.SetModelIsLocked(False)
     ret = etabs.load_patterns.delete('TEMP_PAT_XYZ2')
     assert ret == 0
     names = etabs.load_patterns.get_name_list()

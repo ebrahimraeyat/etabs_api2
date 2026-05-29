@@ -525,7 +525,8 @@ class PropFrame:
     def set_rectangle(self, name: str, t3: float, t2: float,
                       mat_prop: str = 'Default', color: int = -1,
                       notes: str = '', guid: str = '') -> int:
-        return self.SapModel.PropFrame.SetRectangle(name, t3, t2, mat_prop, color, notes, guid)
+        # COM signature: SetRectangle(Name, MatProp, T3, T2, Color, notes, GUID)
+        return self.SapModel.PropFrame.SetRectangle(name, mat_prop, t3, t2, color, notes, guid)
 
     def get_circle(self, name: str):
         '''Returns (t3, color, notes, guid) for a circular section.'''

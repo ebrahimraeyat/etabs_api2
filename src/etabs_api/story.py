@@ -424,7 +424,7 @@ class Story:
         Returns full story data:
         (num_stories, story_names, elevations, heights, is_master, similar_to, splice_above, splice_heights).
         '''
-        ret = self.SapModel.Story.GetStories_2()
+        ret = self.SapModel.Story.GetStories()
         if ret[-1] != 0:
             return None
         return ret[:-1]

@@ -28,11 +28,11 @@ class Group:
         return self.SapModel.GroupDef.Delete(name)
 
     def get_assignments(self, name: str):
-        '''Returns (obj_types, obj_names) for all objects in the group.'''
+        '''Returns (count, obj_types, obj_names) for all objects in the group.'''
         ret = self.SapModel.GroupDef.GetAssignments(name)
         if ret[-1] != 0:
-            return [], []
-        return list(ret[1]), list(ret[2])
+            return 0, [], []
+        return ret[0], list(ret[1]), list(ret[2])
 
     def get_name_list(self):
         ret = self.SapModel.GroupDef.GetNameList()
