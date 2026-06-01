@@ -5,7 +5,12 @@ import math
 # etabs_api_path = Path(__file__).parent.parent / 'src'
 # sys.path.insert(0, str(etabs_api_path))
 
-from etabs_api.load_combinations import get_mabhas6_load_combinations, generate_concrete_load_combinations
+from etabs_api.load_combinations import (
+    get_mabhas6_load_combinations,
+    generate_concrete_load_combinations,
+    get_363_2_linear_load_combinations,
+    generate_363_2_load_combinations,
+)
 
 
 def test_get_mabhas6_load_combinations():
@@ -101,6 +106,64 @@ def test_generate_concrete_load_combinations():
                                             code=code,
                                             dynamic=dynamic,
                                         )
+
+
+def test_get_363_2_linear_load_combinations_deformation_controlled():
+    combos = get_363_2_linear_load_combinations(
+        load_comb_type='deformation_controlled',
+        orthogonal_factor=0.3,
+        use_eccentric_load_patterns=True,
+    )
+    assert len(combos) == 17
+    assert combos['01'] == {'Dead': 1.1, 'L': 1.1}
+    assert combos['02']['EXP'] == 1
+    assert combos['02']['EYP'] == 0.3
+    assert combos['10']['Dead'] == 0.9
+
+
+def test_get_363_2_linear_load_combinations_force_controlled_scaling():
+    combos = get_363_2_linear_load_combinations(
+        load_comb_type='force_controlled',
+        c1=1.2,
+        c2=1,
+        c3=1.1,
+        j=2,
+        orthogonal_factor=0.3,
+        use_eccentric_load_patterns=False,
+    )
+    scale = 1 / (1.2 * 1 * 1.1 * 2)
+    assert math.isclose(combos['02']['EX'], scale)
+    assert math.isclose(combos['02']['EY'], 0.3 * scale)
+    assert math.isclose(combos['03']['EY'], -0.3 * scale)
+
+
+def test_generate_363_2_load_combinations_with_multiple_gravity_cases():
+    equivalent_loads = {
+        'Dead': ['DL', 'SDL'],
+        'L': ['LL', 'LRED'],
+        'EXP': ['EXP'],
+        'EXN': ['EXN'],
+        'EYP': ['EYP'],
+        'EYN': ['EYN'],
+    }
+    data = generate_363_2_load_combinations(
+        equivalent_loads=equivalent_loads,
+        prefix='COMBD',
+        load_comb_type='deformation_controlled',
+        orthogonal_factor=0.3,
+        use_eccentric_load_patterns=True,
+    )
+    rows = [data[i:i + 4] for i in range(0, len(data), 4)]
+    combo01 = [r for r in rows if r[0] == 'COMBD01']
+    assert len(combo01) == 4
+    assert any(r[2] == 'DL' and r[3] == 1.1 for r in combo01)
+    assert any(r[2] == 'SDL' and r[3] == 1.1 for r in combo01)
+    assert any(r[2] == 'LL' and r[3] == 1.1 for r in combo01)
+    assert any(r[2] == 'LRED' and r[3] == 1.1 for r in combo01)
+
+    combo02 = [r for r in rows if r[0] == 'COMBD02']
+    assert any(r[2] == 'EXP' and r[3] == 1 for r in combo02)
+    assert any(r[2] == 'EYP' and r[3] == 0.3 for r in combo02)
         
 if __name__ == "__main__":
     test_get_mabhas6_load_combinations_1()

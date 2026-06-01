@@ -309,6 +309,84 @@ class LoadCombination:
             if len(diff) > 0:
                 self.etabs.load_patterns.add_notional_loads(diff)
         return data
+
+    def generate_363_2_load_combinations(self,
+        equivalent_loads: dict,
+        prefix: str = 'COMBD',
+        suffix: str = '',
+        type_: str = 'Linear Add',
+        load_comb_type: str = 'deformation_controlled',
+        c1: float = 1,
+        c2: float = 1,
+        c3: float = 1,
+        j: float = 1,
+        orthogonal_factor: float = 0.3,
+        use_eccentric_load_patterns: bool = True,
+        combos_363_2: Union[dict, None] = None,
+        ):
+        """Generate 363-2 load combinations in the same data format as this module."""
+        return generate_363_2_load_combinations(
+            equivalent_loads=equivalent_loads,
+            prefix=prefix,
+            suffix=suffix,
+            type_=type_,
+            load_comb_type=load_comb_type,
+            c1=c1,
+            c2=c2,
+            c3=c3,
+            j=j,
+            orthogonal_factor=orthogonal_factor,
+            use_eccentric_load_patterns=use_eccentric_load_patterns,
+            combos_363_2=combos_363_2,
+        )
+
+    def add_363_2_load_combinations(self,
+        equivalent_loads: dict,
+        prefix: str = 'COMBD',
+        suffix: str = '',
+        type_: str = 'Linear Add',
+        load_comb_type: str = 'deformation_controlled',
+        c1: float = 1,
+        c2: float = 1,
+        c3: float = 1,
+        j: float = 1,
+        orthogonal_factor: float = 0.3,
+        use_eccentric_load_patterns: bool = True,
+        combos_363_2: Union[dict, None] = None,
+        ):
+        """Generate and add 363-2 combinations to ETABS via RespCombo.Add/SetCaseList."""
+        data = self.generate_363_2_load_combinations(
+            equivalent_loads=equivalent_loads,
+            prefix=prefix,
+            suffix=suffix,
+            type_=type_,
+            load_comb_type=load_comb_type,
+            c1=c1,
+            c2=c2,
+            c3=c3,
+            j=j,
+            orthogonal_factor=orthogonal_factor,
+            use_eccentric_load_patterns=use_eccentric_load_patterns,
+            combos_363_2=combos_363_2,
+        )
+        combo_cases = {}
+        for i in range(0, len(data), 4):
+            combo_name = data[i]
+            case_name = data[i + 2]
+            sf = data[i + 3]
+            if combo_name not in combo_cases:
+                combo_cases[combo_name] = []
+            combo_cases[combo_name].append((case_name, sf))
+
+        for combo_name, cases in combo_cases.items():
+            try:
+                self.delete(combo_name)
+            except Exception:
+                pass
+            self.add(combo_name, 0)
+            for case_name, sf in cases:
+                self.set_case_list(combo_name, 0, case_name, sf)
+        return list(combo_cases.keys())
     
     def create_load_combinations_from_loads(self,
                                             load_names: list,
@@ -1461,3 +1539,115 @@ def generate_concrete_load_combinations(
 
     data = python_functions.get_unique_load_combinations(data, sequence_numbering, prefix, suffix)
     return data, notional_loads
+
+
+def get_363_2_linear_load_combinations(
+    load_comb_type: str = 'deformation_controlled',
+    c1: float = 1,
+    c2: float = 1,
+    c3: float = 1,
+    j: float = 1,
+    orthogonal_factor: float = 0.3,
+    use_eccentric_load_patterns: bool = True,
+):
+    """Return 363-2 linear load-combination coefficients in dictionary form.
+
+    Keys match the existing load-combination style in this file. When
+    ``use_eccentric_load_patterns`` is True, X/Y seismic loads are taken from
+    EXP/EXN and EYP/EYN keys; otherwise EX/EY are used with signed factors.
+    """
+    load_comb_type = load_comb_type.lower()
+    if load_comb_type not in ('deformation_controlled', 'force_controlled'):
+        raise ValueError("load_comb_type must be deformation_controlled or force_controlled")
+
+    eq_sf = 1.0
+    if load_comb_type == 'force_controlled':
+        denominator = c1 * c2 * c3 * j
+        if denominator == 0:
+            raise ValueError('C1*C2*C3*J must be non-zero for force-controlled combinations')
+        eq_sf = 1.0 / denominator
+
+    combos = {
+        '01': {'Dead': 1.1, 'L': 1.1},
+    }
+
+    patterns = (
+        ('x', +1, +1),
+        ('x', +1, -1),
+        ('x', -1, +1),
+        ('x', -1, -1),
+        ('y', +1, +1),
+        ('y', +1, -1),
+        ('y', -1, +1),
+        ('y', -1, -1),
+    )
+
+    def get_case_keys(axis, primary_sign, secondary_sign):
+        if not use_eccentric_load_patterns:
+            if axis == 'x':
+                return 'EX', 'EY', primary_sign, secondary_sign
+            return 'EY', 'EX', primary_sign, secondary_sign
+
+        if axis == 'x':
+            primary_key = 'EXP' if primary_sign > 0 else 'EXN'
+            secondary_key = 'EYP' if secondary_sign > 0 else 'EYN'
+        else:
+            primary_key = 'EYP' if primary_sign > 0 else 'EYN'
+            secondary_key = 'EXP' if secondary_sign > 0 else 'EXN'
+        return primary_key, secondary_key, 1, 1
+
+    index = 2
+    for gravity_sf in (1.1, 0.9):
+        for axis, primary_sign, secondary_sign in patterns:
+            primary_key, secondary_key, psf, ssf = get_case_keys(axis, primary_sign, secondary_sign)
+            combo = {'Dead': gravity_sf}
+            if gravity_sf == 1.1:
+                combo['L'] = 1.1
+            combo[primary_key] = psf * eq_sf
+            combo[secondary_key] = ssf * orthogonal_factor * eq_sf
+            combos[f'{index:02d}'] = combo
+            index += 1
+    return combos
+
+
+@python_functions.print_arguments
+def generate_363_2_load_combinations(
+    equivalent_loads: dict,
+    prefix: str = 'COMBD',
+    suffix: str = '',
+    type_: str = 'Linear Add',
+    load_comb_type: str = 'deformation_controlled',
+    c1: float = 1,
+    c2: float = 1,
+    c3: float = 1,
+    j: float = 1,
+    orthogonal_factor: float = 0.3,
+    use_eccentric_load_patterns: bool = True,
+    combos_363_2: Union[dict, None] = None,
+):
+    """Generate 363-2 combinations with the same output format as concrete combos.
+
+    Output format is flat list chunks:
+    ``[ComboName, Type, LoadCaseName, SF, ...]``
+    """
+    data = []
+    if combos_363_2 is None:
+        combos_363_2 = get_363_2_linear_load_combinations(
+            load_comb_type=load_comb_type,
+            c1=c1,
+            c2=c2,
+            c3=c3,
+            j=j,
+            orthogonal_factor=orthogonal_factor,
+            use_eccentric_load_patterns=use_eccentric_load_patterns,
+        )
+
+    for number, combo in combos_363_2.items():
+        combo_name = f'{prefix}{number}{suffix}'
+        for lname, sf in combo.items():
+            equal_names = equivalent_loads.get(lname, [])
+            for name in equal_names:
+                data.extend([combo_name, type_, name, sf])
+
+    data = python_functions.get_unique_load_combinations(data, False, prefix, suffix)
+    return data
