@@ -1,3 +1,4 @@
+from ast import Name
 from typing import Union
 import enum
 import math
@@ -483,8 +484,173 @@ class PropFrame:
 
     # --- Direct COM wrappers for cPropFrame ---
 
+    def get_rebar_column(
+            self,
+	        name: str,
+    ):
+        '''Returns the rebar design parameters for a concrete column section property.
+        MatPropLong,
+        MatPropConfine,
+        Pattern,
+        ConfineType,
+        Cover,
+        NumberCBars,
+        NumberR3Bars,
+        NumberR2Bars,
+        RebarSize,
+        TieSize,
+        TieSpacingLongit,
+        Number2DirTieBars,
+        Number3DirTieBars,
+        ToBeDesigned,
+        LongitCornerRebarSize,
+        LongitRebarArea,
+        LongitCornerRebarArea
+        '''
+        ret = self.SapModel.propframe.GetRebarColumn_1(name)
+        if ret[-1] != 0:
+            return None
+        return ret[:-1]
+
+
     def change_name(self, name: str, new_name: str) -> int:
         return self.SapModel.PropFrame.ChangeName(name, new_name)
+
+    def _is_blank_value(self, value) -> bool:
+        if value is None:
+            return True
+        return str(value).strip().lower() in ('', 'none', 'null', 'nan')
+
+    def _build_concrete_rec_name_with_pattern(self, name: str, pattern: str):
+        ret = self.get_rectangle(name)
+        if ret is None:
+            return None
+        _, mat, height, width, *args = ret
+        new_text = pattern.replace(
+            '$Width', str(int(width))).replace(
+                '$Height', str(int(height))).replace(
+                                    '$Fc', str(mat)
+                                    )
+        if self.get_type_rebar(name) == 1: # column
+            args = self.get_rebar_column(name)
+            if args is None:
+                return None
+            n, m, rebar_size, corner_rebar_size = args[6], args[7], args[8], args[14]
+            if rebar_size == corner_rebar_size:
+                corner_rebar_size = ''
+            total_rebars = 2 * (n + m - 4) + 4
+            new_text = new_text.replace(
+                '$TotalRebars', str(total_rebars)).replace(
+                    '$RebarSize', str(rebar_size)).replace(
+                        '$CornerRebarSize', str(corner_rebar_size)).replace(
+                            '$NumBars3Dir', str(n)).replace(
+                                '$NumBars2Dir', str(m))
+        return new_text
+
+    @change_unit('N', 'cm')
+    def get_concrete_rec_name_with_pattern(self, name: str, pattern: str):
+        return self._build_concrete_rec_name_with_pattern(name, pattern)
+
+    @change_unit('N', 'cm')
+    def get_concrete_rec_new_names_with_pattern(
+            self,
+            beam_pattern: str="B$WidthH$Height",
+            column_pattern: str="C$WidthX$Height$TotalRebarsT$RebarSize$CornerRebarSize"):
+        all_names = self.get_name_list()
+        names = [name for name in all_names if self.get_type_oapi(name) == 8] # 8 is rectangle section
+        new_names = {}
+        for name in names:
+            if self.get_type_rebar(name) == 2 and beam_pattern: # beam
+                pat = copy.deepcopy(beam_pattern)
+            elif self.get_type_rebar(name) == 1 and column_pattern: # column
+                pat = copy.deepcopy(column_pattern)
+            else:
+                continue
+            new_name = self._build_concrete_rec_name_with_pattern(name, pat)
+            if new_name is None:
+                return None
+            new_names[name] = new_name
+        return new_names
+
+    def get_concrete_rec_rename_preview(
+            self,
+            beam_pattern: str="B$WidthH$Height",
+            column_pattern: str="C$WidthX$Height$TotalRebarsT$RebarSize$CornerRebarSize"):
+        """Returns list of dicts {old_name, new_name, conflict, missing_rebar_data}.
+        conflict is True when the proposed new_name collides with an existing section
+        or is a duplicate target among all proposed renames."""
+        from collections import Counter
+        all_names = self.get_name_list()
+        new_names = self.get_concrete_rec_new_names_with_pattern(beam_pattern, column_pattern)
+        if new_names is None:
+            return None
+        existing_names = set(all_names)
+        target_counts = Counter(
+            new_name for old_name, new_name in new_names.items() if old_name != new_name
+        )
+        preview = []
+        needs_rebar_size = '$RebarSize' in column_pattern
+        needs_corner_rebar_size = '$CornerRebarSize' in column_pattern
+        for old_name, new_name in new_names.items():
+            conflict = False
+            if new_name != old_name:
+                if new_name in existing_names or target_counts[new_name] > 1:
+                    conflict = True
+            missing_rebar_data = False
+            if self.get_type_rebar(old_name) == 1 and (needs_rebar_size or needs_corner_rebar_size):
+                rebar_args = self.get_rebar_column(old_name)
+                if rebar_args is None:
+                    missing_rebar_data = True
+                else:
+                    rebar_size = rebar_args[8]
+                    corner_rebar_size = rebar_args[14]
+                    if needs_rebar_size and self._is_blank_value(rebar_size):
+                        missing_rebar_data = True
+                    if needs_corner_rebar_size and self._is_blank_value(corner_rebar_size):
+                        missing_rebar_data = True
+            preview.append({
+                'old_name': old_name,
+                'new_name': new_name,
+                'conflict': conflict,
+                'missing_rebar_data': missing_rebar_data,
+            })
+        return preview
+
+    def change_concrete_rec_name_with_pattern(self, name: str, pattern: str) -> int:
+        new_text = self.get_concrete_rec_name_with_pattern(name, pattern)
+        if new_text is None:
+            return -1
+        all_names = set(self.get_name_list())
+        if new_text != name and new_text in all_names:
+            return -1
+        return self.change_name(name, new_text)
+    
+    def change_concrete_rec_names_with_pattern(
+            self,
+            beam_pattern: str="B$WidthH$Height",
+            column_pattern: str="C$WidthX$Height$TotalRebarsT$RebarSize$CornerRebarSize") -> int:
+        all_names = self.get_name_list()
+        new_names = self.get_concrete_rec_new_names_with_pattern(beam_pattern, column_pattern)
+        if new_names is None:
+            return -1
+        existing_names = set(all_names)
+        for name, new_name in new_names.items():
+            if new_name != name and new_name in existing_names:
+                return -1
+
+        targets = [new_name for old_name, new_name in new_names.items() if old_name != new_name]
+        if len(targets) != len(set(targets)):
+            return -1
+
+        rets = set()
+        for name, new_name in new_names.items():
+            if new_name == name:
+                continue
+            ret = self.change_name(name, new_name)
+            rets.add(ret)
+        if rets == {0}:
+            return 0
+        return -1
 
     def count(self) -> int:
         return self.SapModel.PropFrame.Count()
@@ -497,9 +663,30 @@ class PropFrame:
         if ret[-1] != 0:
             return []
         return list(ret[1])
+    
+    def get_type_rebar(self, name: str):
+        '''Retrieves the rebar design type for the specified frame section property.
+        0: None
+        1: Column
+        2: Beam
 
+        This function applies only to the following section property types. Calling this function for any other type of frame section property returns an error. 
+        Concrete Tee
+        Concrete Angle
+        Concrete Rectangle
+        Concrete Circle
+        A nonzero rebar type is returned only if the frame section property has a concrete material. 
+        '''
+        return self.SapModel.PropFrame.GetTypeRebar(name)[0]
+    
     def get_type_oapi(self, name: str):
-        '''Returns section type integer.'''
+        '''Returns section type integer.
+        1: I-section
+        6: Box
+        7: pipe
+        8: rectangle
+        9: circle
+        '''
         ret = self.SapModel.PropFrame.GetTypeOAPI(name)
         if ret[-1] != 0:
             return None
@@ -516,7 +703,7 @@ class PropFrame:
         return self.SapModel.PropFrame.SetModifiers(name, modifiers)
 
     def get_rectangle(self, name: str):
-        '''Returns (t3, t2, color, notes, guid) for a rectangular section.'''
+        '''Returns (_, mat, height, width, ...) for a rectangular section.'''
         ret = self.SapModel.PropFrame.GetRectangle(name)
         if ret[-1] != 0:
             return None
@@ -593,13 +780,6 @@ class PropFrame:
             return None
         return ret[:-1]
 
-    def get_rebar_column(self, name: str):
-        '''Returns rebar data for a column section.'''
-        ret = self.SapModel.PropFrame.GetRebarColumn(name)
-        if ret[-1] != 0:
-            return None
-        return ret[:-1]
-
     def get_sect_props(self, name: str):
         '''Returns calculated section properties (area, torsion, I22, I33, ...).'''
         ret = self.SapModel.PropFrame.GetSectProps(name)
@@ -627,3 +807,5 @@ class PropFrame:
         if ret[-1] != 0:
             return None
         return list(ret[1]), list(ret[2])  # names, types
+    
+

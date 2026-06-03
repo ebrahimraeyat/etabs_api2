@@ -221,6 +221,84 @@ def test_get_material():
     assert mat == "C30"
 
 @open_etabs_file('shayesteh.EDB')
+def test_change_concrete_rec_name_with_pattern():
+    etabs.prop_frame.change_concrete_rec_name_with_pattern('B35X60', "ETABSAPI$WidthX$Height")
+    names = etabs.prop_frame.get_name_list()
+    assert 'ETABSAPI35X60' in names
+    assert 'B35X60' not in names
+
+@open_etabs_file('shayesteh.EDB')
+def test_change_concrete_rec_names_with_pattern():
+    etabs.prop_frame.change_concrete_rec_names_with_pattern("ETABSAPI$WidthX$Height")
+    names = etabs.prop_frame.get_name_list()
+    for name in names:
+        if etabs.frame_obj.is_beam(str(name)):
+            assert name.startswith("ETABSAPI")   
+
+
+@open_etabs_file('rashidzadeh.EDB')
+def test_change_concrete_rec_names_with_pattern_conflict_with_other_sections():
+    all_names, all_types = etabs.prop_frame.get_all_frame_properties()
+    conflict_name = None
+    for name, type_ in zip(all_names, all_types):
+        if type_ != 8:
+            conflict_name = name
+            break
+    assert conflict_name is not None
+    temp_name = 'TEMP_RECT_CONFLICT'
+    if temp_name in etabs.prop_frame.get_name_list():
+        etabs.prop_frame.delete(temp_name)
+    etabs.prop_frame.set_rectangle(temp_name, 40, 30, mat_prop='C30')
+    ret = etabs.prop_frame.change_concrete_rec_name_with_pattern(
+        temp_name,
+        conflict_name,
+    )
+    names = etabs.prop_frame.get_name_list()
+    etabs.prop_frame.delete(temp_name)
+    assert ret == -1
+    assert temp_name in names
+    assert conflict_name in names
+
+
+@open_etabs_file('shayesteh.EDB')
+def test_change_concrete_rec_names_with_pattern_duplicate_targets():
+    ret = etabs.prop_frame.change_concrete_rec_names_with_pattern(
+        beam_pattern='DUPLICATE_NAME',
+        column_pattern='DUPLICATE_NAME',
+    )
+    assert ret == -1
+
+
+@open_etabs_file('shayesteh.EDB')
+def test_change_concrete_rec_names_with_pattern_changes_unit_once():
+    counters = {'get': 0, 'set': 0}
+    original_get_current_unit = etabs.get_current_unit
+    original_set_current_unit = etabs.set_current_unit
+
+    def counted_get_current_unit():
+        counters['get'] += 1
+        return original_get_current_unit()
+
+    def counted_set_current_unit(force, length):
+        counters['set'] += 1
+        return original_set_current_unit(force, length)
+
+    etabs.get_current_unit = counted_get_current_unit
+    etabs.set_current_unit = counted_set_current_unit
+    try:
+        ret = etabs.prop_frame.change_concrete_rec_names_with_pattern(
+            beam_pattern='DUPLICATE_NAME',
+            column_pattern='DUPLICATE_NAME',
+        )
+    finally:
+        etabs.get_current_unit = original_get_current_unit
+        etabs.set_current_unit = original_set_current_unit
+
+    assert ret == -1
+    assert counters['get'] == 1
+    assert counters['set'] == 2
+
+@open_etabs_file('shayesteh.EDB')
 def test_create_concrete_column_sections():
     etabs.set_current_unit('N', 'mm')
     names = ['C40X40', 'C50X50']
@@ -279,4 +357,4 @@ def test_create_concrete_column_sections():
 
 
 if __name__ == '__main__':
-    test_create_concrete_column_sections()
+    test_change_concrete_rec_names_with_pattern()
