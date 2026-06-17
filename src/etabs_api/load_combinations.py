@@ -1572,37 +1572,38 @@ def get_363_2_linear_load_combinations(
     }
 
     patterns = (
-        ('x', +1, +1),
-        ('x', +1, -1),
-        ('x', -1, +1),
-        ('x', -1, -1),
-        ('y', +1, +1),
-        ('y', +1, -1),
-        ('y', -1, +1),
-        ('y', -1, -1),
+        ('+EXP', '+EY'),
+        ('+EXP', '-EY'),
+        ('-EXP', '+EY'),
+        ('-EXP', '-EY'),
+        ('+EXN', '+EY'),
+        ('+EXN', '-EY'),
+        ('-EXN', '+EY'),
+        ('-EXN', '-EY'),
+        ('+EYP', '+EX'),
+        ('+EYP', '-EX'),
+        ('-EYP', '+EX'),
+        ('-EYP', '-EX'),
+        ('+EYN', '+EX'),
+        ('+EYN', '-EX'),
+        ('-EYN', '+EX'),
+        ('-EYN', '-EX'),
+        
     )
-
-    def get_case_keys(axis, primary_sign, secondary_sign):
-        if not use_eccentric_load_patterns:
-            if axis == 'x':
-                return 'EX', 'EY', primary_sign, secondary_sign
-            return 'EY', 'EX', primary_sign, secondary_sign
-
-        if axis == 'x':
-            primary_key = 'EXP' if primary_sign > 0 else 'EXN'
-            secondary_key = 'EYP' if secondary_sign > 0 else 'EYN'
-        else:
-            primary_key = 'EYP' if primary_sign > 0 else 'EYN'
-            secondary_key = 'EXP' if secondary_sign > 0 else 'EXN'
-        return primary_key, secondary_key, 1, 1
+    
+    def get_case_key_and_sf(key_sf):
+        sf, key = key_sf[0], key_sf[1:]
+        sf = {'-': -1, '+': 1}.get(sf, 1)
+        return key, sf
 
     index = 2
     for gravity_sf in (1.1, 0.9):
-        for axis, primary_sign, secondary_sign in patterns:
-            primary_key, secondary_key, psf, ssf = get_case_keys(axis, primary_sign, secondary_sign)
+        for primary_key_sf, secondary_key_sf in patterns:
             combo = {'Dead': gravity_sf}
             if gravity_sf == 1.1:
                 combo['L'] = 1.1
+            primary_key, psf = get_case_key_and_sf(primary_key_sf)
+            secondary_key, ssf = get_case_key_and_sf(secondary_key_sf)
             combo[primary_key] = psf * eq_sf
             combo[secondary_key] = ssf * orthogonal_factor * eq_sf
             combos[f'{index:02d}'] = combo
