@@ -387,6 +387,47 @@ class LoadCombination:
             for case_name, sf in cases:
                 self.set_case_list(combo_name, 0, case_name, sf)
         return list(combo_cases.keys())
+
+    def apply_load_combinations(self, data: list, overwrite_existing: bool = True) -> list:
+        """Apply flat load combination data to ETABS.
+
+        Processes flat list chunks in format ``[ComboName, Type, LoadCaseName, SF]``
+        and adds them to the model via RespCombo.Add/SetCaseList. This is a general
+        method that works with any combination data format, not specific to one
+        standard or code.
+
+        Args:
+            data: Flat list in chunks of ``[ComboName, Type, LoadCaseName, SF]``.
+                Example: ``['COMBO01', 0, 'DL', 1.1, 'COMBO01', 0, 'LL', 0.5, ...]``
+            overwrite_existing: If True, delete an existing combo before re-adding it.
+
+        Returns:
+            List of combination names added/updated in the model.
+        """
+        combo_cases = {}
+        for i in range(0, len(data), 4):
+            if i + 3 >= len(data):
+                break
+            combo_name = data[i]
+            combo_type = data[i + 1]
+            case_name = data[i + 2]
+            sf = data[i + 3]
+            if combo_name not in combo_cases:
+                combo_cases[combo_name] = {'type': combo_type, 'cases': []}
+            combo_cases[combo_name]['cases'].append((case_name, sf))
+
+        existing = {name.lower() for name in self.get_load_combination_names()}
+        added = []
+        for combo_name, combo_info in combo_cases.items():
+            combo_type = combo_info['type']
+            cases = combo_info['cases']
+            if overwrite_existing and combo_name.lower() in existing:
+                self.delete_load_combinations([combo_name])
+            self.add(combo_name, combo_type)
+            for case_name, sf in cases:
+                self.set_case_list(combo_name, 0, case_name, sf)
+            added.append(combo_name)
+        return added
     
     def create_load_combinations_from_loads(self,
                                             load_names: list,
