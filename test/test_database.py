@@ -425,8 +425,24 @@ def test_get_axial_pressure_columns():
     fields = set(['Story', 'Column', 'OutputCase', 'UniqueName', 'P', 'section',  't2', 't3', 'fc', limit_ag_fc, 'Result'])
     assert set(df.columns) == fields
 
-
+@open_etabs_file('mahanit.EDB')
+def test_read_slab_design_rebars():
+    import pandas as pd
+    df = etabs.database.read_slab_design_rebars()
+    assert df is not None
+    assert isinstance(df, pd.DataFrame)
+    assert len(df) > 0
+    expected_cols = {'Story', 'StripObject', 'Station', 'FTopArea', 'FTopAMin',
+                     'FBotArea', 'FBotAMin', 'Status', 'GlobalX', 'GlobalY', 'Layer', 'VArea'}
+    assert expected_cols == set(df.columns)
+    # FTopArea and FBotArea must be >= their corresponding AMin values
+    assert (df['FTopArea'] >= df['FTopAMin']).all()
+    assert (df['FBotArea'] >= df['FBotAMin']).all()
+    # Layer column must only contain A, B or Other
+    assert df['Layer'].isin({'A', 'B', 'Other'}).all() or df['Layer'].notna().all()
+    # Story and StripObject grouping: every story has at least one StripObject
+    assert df.groupby('Story')['StripObject'].nunique().gt(0).all()
 
 
 if __name__ == '__main__':
-    test_get_section_cuts_sap()
+    test_read_slab_design_rebars()

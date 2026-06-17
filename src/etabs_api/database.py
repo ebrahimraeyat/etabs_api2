@@ -59,7 +59,8 @@ class DatabaseTables:
         print(f"The Table that contains {partial_str} did not exists.")
         return None
 
-    def table_name_that_containe_texts(self, partial_strings: str):
+    def table_name_that_containe_texts(self, partial_strings: Iterable[str]):
+        partial_strings = list(partial_strings)
         names = self.table_names_that_containe(partial_strings[0])
         for name in names:
             if all(partial_str in name for partial_str in partial_strings):
@@ -84,6 +85,62 @@ class DatabaseTables:
         else:
             data = self.reshape_data(fields, data)
         return data
+
+    def read_slab_design_rebars(self):
+        # Run analysis and start slab design to ensure the slab design tables are up to date
+        self.etabs.run_analysis()
+        self.etabs.start_slab_design()
+        table_key = self.table_name_that_containe_texts(
+            ('Concrete Slab Design', 'Flexure', 'Shear Data')
+        )
+        if table_key is None:
+            return None
+
+        df = self.read(table_key, to_dataframe=True)
+        if df is None:
+            print(f"There is no table data with '{table_key}'")
+            return None
+        if not isinstance(df, pd.DataFrame):
+            print(f"Could not read '{table_key}' as DataFrame.")
+            return None
+
+        column_aliases = {
+            'Story': ('story', 'Story'),
+            'StripObject': ('StripObject', 'Strip Object'),
+            'Station': ('Station',),
+            'FTopArea': ('FTopArea', 'TopArea', 'Top Area'),
+            'FTopAMin': ('FTopAMin', 'TopAMin', 'Top Min Area'),
+            'FBotArea': ('FBotArea', 'BotArea', 'Bot Area'),
+            'FBotAMin': ('FBotAMin', 'BotAMin', 'Bot Min Area'),
+            'Status': ('Status',),
+            'GlobalX': ('GlobalX', 'Global X'),
+            'GlobalY': ('GlobalY', 'Global Y'),
+            'Layer': ('Layer',),
+            'VArea': ('VArea', 'V Area'),
+        }
+
+        selected_cols = {}
+        for target_col, aliases in column_aliases.items():
+            for alias in aliases:
+                if alias in df.columns:
+                    selected_cols[target_col] = alias
+                    break
+
+        missing_cols = [col for col in column_aliases if col not in selected_cols]
+        if missing_cols:
+            print(f"Missing required columns in '{table_key}': {missing_cols}")
+            return None
+
+        rebars_df = df[[selected_cols[col] for col in column_aliases]].copy()
+        rebars_df.columns = list(column_aliases.keys())
+
+        numeric_cols = ('Station', 'FTopArea', 'FTopAMin', 'FBotArea', 'FBotAMin', 'GlobalX', 'GlobalY', 'VArea')
+        for col in numeric_cols:
+            rebars_df[col] = pd.to_numeric(rebars_df[col], errors='coerce').fillna(0.0)
+
+        rebars_df['FTopArea'] = rebars_df[['FTopArea', 'FTopAMin']].max(axis=1)
+        rebars_df['FBotArea'] = rebars_df[['FBotArea', 'FBotAMin']].max(axis=1)
+        return rebars_df
 
     @staticmethod
     def unique_data(data):
