@@ -33,6 +33,16 @@ dev = [
     "pytest>=7.0",
     "pytest-cov",
 ]
+plot = [
+    "matplotlib",
+]
+dxf = [
+    "ezdxf",
+]
+rebars = [
+    "matplotlib",
+    "ezdxf",
+]
 
 [project.urls]
 "Homepage" = "https://github.com/ebrahimraeyat/etabs_api"
