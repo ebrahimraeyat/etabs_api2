@@ -1,4 +1,5 @@
 import numpy as np
+import pandas as pd
 import pytest
 
 from rebars import RebarOptimizer
@@ -123,4 +124,125 @@ def test_plot_envelope_saves_image(tmp_path):
     path = tmp_path / "envelope_top.png"
     optimizer.plot_envelope(stations, req_top, result["top"]["regions"], "top", save_path=str(path))
     assert path.exists() and path.stat().st_size > 0
+
+
+def test_run_from_etabs_slab_with_filters():
+    class _MockDatabase:
+        def get_slab_rebars_for_drawing(self, **kwargs):
+            story_filter = kwargs.get("stories")
+            layer_filter = kwargs.get("layers")
+            top_bottom = kwargs.get("top_bottom", "both")
+            data = pd.DataFrame(
+                {
+                    "Story": ["S1", "S1", "S1", "S1", "S2", "S2"],
+                    "StripObject": ["ST1", "ST1", "ST1", "ST1", "ST2", "ST2"],
+                    "Layer": ["A", "A", "A", "A", "B", "B"],
+                    "Station": [0.0, 4000.0, 0.0, 4000.0, 0.0, 4000.0],
+                    "Face": ["TOP", "TOP", "BOT", "BOT", "TOP", "TOP"],
+                    "Area": [180.0, 260.0, 150.0, 210.0, 120.0, 140.0],
+                    "GlobalX": [0, 4, 0, 4, 0, 4],
+                    "GlobalY": [0, 0, 0, 0, 1, 1],
+                    "Status": ["OK", "OK", "OK", "OK", "OK", "OK"],
+                    "VArea": [0, 0, 0, 0, 0, 0],
+                }
+            )
+            if story_filter is not None:
+                data = data[data["Story"].isin(story_filter)]
+            if layer_filter is not None:
+                data = data[data["Layer"].isin(layer_filter)]
+            if str(top_bottom).lower() == "top":
+                data = data[data["Face"] == "TOP"]
+            elif str(top_bottom).lower() == "bot":
+                data = data[data["Face"] == "BOT"]
+            return data.reset_index(drop=True)
+
+    optimizer = RebarOptimizer(params={"continuous_rebar_top": 157, "continuous_rebar_bot": 157})
+    result = optimizer.run_from_etabs_slab(
+        database=_MockDatabase(),
+        stories=["S1"],
+        layers=["A"],
+        top_bottom="both",
+    )
+
+    assert "input" in result and "strips" in result
+    assert len(result["strips"]) == 1
+    key = ("S1", "ST1", "A")
+    assert key in result["strips"]
+    strip_res = result["strips"][key]
+    assert len(strip_res["top"]["regions"]) >= 1
+    assert len(strip_res["bottom"]["regions"]) >= 1
+
+
+def test_export_etabs_slab_to_dxf(tmp_path):
+    pytest.importorskip("ezdxf")
+    from collections import Counter
+    import ezdxf
+
+    class _MockStory:
+        def storyname_and_levels(self):
+            return {"S1": 0.0}
+
+        def get_story_boundbox(self, story_name, len_unit='m'):
+            return (0.0, 0.0, 4.0, 0.0)
+
+    class _MockFrameObj:
+        def get_beams_columns_on_stories(self):
+            return {"S1": (["B1"], ["C1"])}
+
+        def get_xy_of_frame_points(self, name):
+            if name == "B1":
+                return (0.0, 0.0, 4.0, 0.0)
+            return (2.0, -0.5, 2.0, 0.5)
+
+        def get_section_type_and_geometry(self, names):
+            return {name: {"b": 0.3, "d": 0.5} for name in names}
+
+        def get_section_name(self, name):
+            return "RECT"
+
+    class _MockSapFrameObj:
+        def GetLocalAxes(self, name):
+            return (0.0,)
+
+    class _MockEtabs:
+        def __init__(self):
+            self.story = _MockStory()
+            self.frame_obj = _MockFrameObj()
+            self.SapModel = type("_Sap", (), {"FrameObj": _MockSapFrameObj()})()
+
+    class _MockDatabase:
+        def get_slab_rebars_for_drawing(self, **kwargs):
+            return pd.DataFrame(
+                {
+                    "Story": ["S1", "S1", "S1", "S1"],
+                    "StripObject": ["ST1", "ST1", "ST1", "ST1"],
+                    "Layer": ["A", "A", "A", "A"],
+                    "Station": [0.0, 4000.0, 0.0, 4000.0],
+                    "Face": ["TOP", "TOP", "BOT", "BOT"],
+                    "Area": [190.0, 260.0, 170.0, 240.0],
+                    "GlobalX": [0.0, 4.0, 0.0, 4.0],
+                    "GlobalY": [0.0, 0.0, 0.0, 0.0],
+                    "Status": ["OK", "OK", "OK", "OK"],
+                    "VArea": [0.0, 0.0, 0.0, 0.0],
+                }
+            )
+
+    optimizer = RebarOptimizer(params={"continuous_rebar_top": 157, "continuous_rebar_bot": 157})
+    bridge = optimizer.run_from_etabs_slab(database=_MockDatabase(), top_bottom="both")
+    etabs = _MockEtabs()
+
+    out = tmp_path / "slab_rebars_layout.dxf"
+    optimizer.export_etabs_slab_to_dxf(etabs, bridge, str(out), solution_key="knee_point")
+
+    assert out.exists()
+    assert out.stat().st_size > 0
+
+    doc = ezdxf.readfile(out)
+    layer_names = {layer.dxf.name for layer in doc.layers}
+    assert {"FLOOR_BEAM", "FLOOR_COLUMN", "FLOOR_NOTE", "REBAR_TOP", "REBAR_BOT"}.issubset(layer_names)
+
+    counts = Counter(entity.dxf.layer for entity in doc.modelspace() if hasattr(entity.dxf, "layer"))
+    assert counts["FLOOR_NOTE"] == 1
+    assert counts["REBAR_TOP"] >= 1
+    assert counts["REBAR_BOT"] >= 1
 

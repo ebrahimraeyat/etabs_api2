@@ -2,12 +2,10 @@ import math
 import string
 import random
 from pathlib import Path
-from typing import List, Iterable, Union
+from typing import List, Iterable, Union, Optional, Sequence
 
 import numpy as np
 import matplotlib.pyplot as plt
-
-import ezdxf
 
 from etabs_api.python_functions import open_file
 
@@ -20,6 +18,17 @@ from etabs_api.python_functions import open_file
 
 
 etabs_api_path = Path(__file__).absolute().parent.parent
+
+
+def _get_ezdxf():
+    try:
+        import ezdxf
+    except ImportError as exc:
+        raise ImportError(
+            "Install ezdxf to enable DXF export "
+            "(pip install etabs-api[dxf] or pip install ezdxf)."
+        ) from exc
+    return ezdxf
 
 
 def add_lines_to_dxf(
@@ -61,6 +70,146 @@ def convert_5point_to_8point(cx_, cy_, w_, h_, a_):
                    [-h_ / 2, -h_ / 2, h_ / 2, h_ / 2]])
     polygon = [[bbox[0][i], bbox[1][i]] for i in range(4)]
     return polygon
+
+
+def draw_story_plan(
+    dwg,
+    etabs,
+    story,
+    dx=0.0,
+    draw_offset_beam=False,
+    story_label_layer='FLOOR_NOTE',
+    add_story_note=True,
+    text_style='Standard',
+):
+    msp = dwg.modelspace()
+    beam_columns = etabs.frame_obj.get_beams_columns_on_stories()
+    ret = beam_columns.get(story, None)
+    if ret is None:
+        return 0.0, 0.0, 0.0, 0.0
+
+    beams, columns = ret
+    frame_props = etabs.frame_obj.get_section_type_and_geometry(beams)
+
+    for layer_name, color in (('FLOOR_BEAM', 8), ('FLOOR_BEAM_OFFSET', 2), ('FLOOR_COLUMN', 3), ('FLOOR_NOTE', 3)):
+        if layer_name not in dwg.layers:
+            dwg.layers.add(layer_name, color=color)
+        else:
+            dwg.layers.get(layer_name).dxf.color = color
+
+    for name in beams:
+        props = frame_props.get(name)
+        if props:
+            b = props.get('b', 0)
+        else:
+            b = 0
+        x1, y1, x2, y2 = etabs.frame_obj.get_xy_of_frame_points(name)
+        msp.add_line((x1 + dx, y1), (x2 + dx, y2), dxfattribs={'color': 8, 'layer': 'FLOOR_BEAM'})
+        if draw_offset_beam and b:
+            offset = b / 2
+            x1_offset, y1_offset, x2_offset, y2_offset = etabs.frame_obj.offset_frame_points(x1, y1, x2, y2, offset, neg=True)
+            msp.add_line((x1_offset + dx, y1_offset), (x2_offset + dx, y2_offset), dxfattribs={'color': 2, 'layer': 'FLOOR_BEAM_OFFSET'})
+            x1_offset, y1_offset, x2_offset, y2_offset = etabs.frame_obj.offset_frame_points(x1, y1, x2, y2, offset, neg=False)
+            msp.add_line((x1_offset + dx, y1_offset), (x2_offset + dx, y2_offset), dxfattribs={'color': 2, 'layer': 'FLOOR_BEAM_OFFSET'})
+        section_name = etabs.frame_obj.get_section_name(name)
+        xc = (x1 + x2) / 2
+        yc = (y1 + y2) / 2
+        text = msp.add_text(section_name, dxfattribs={'color': 3, 'style': text_style, 'layer': 'FLOOR_BEAM'})
+        text.dxf.height = .12
+        text.dxf.rotation = math.degrees(math.atan2(y2 - y1, x2 - x1))
+        text.set_placement((xc + dx, yc - 0.05))
+
+    frame_props = etabs.frame_obj.get_section_type_and_geometry(columns)
+    for name in columns:
+        x1, y1, x2, y2 = etabs.frame_obj.get_xy_of_frame_points(name)
+        rotation = etabs.SapModel.FrameObj.GetLocalAxes(name)[0]
+        props = frame_props.get(name)
+        b = props.get('b', .5)
+        d = props.get('d', .5)
+        polygon = convert_5point_to_8point(x1, y1, b, d, a_=rotation - 90)
+        for p1, p2 in zip(polygon, polygon[1:] + [polygon[0]]):
+            msp.add_line((p1[0] + dx, p1[1]), (p2[0] + dx, p2[1]), dxfattribs={'color': 3, 'layer': 'FLOOR_COLUMN'})
+
+    xmin, ymin, xmax, ymax = etabs.story.get_story_boundbox(story, len_unit='m')
+    width = float(xmax) - float(xmin)
+    if add_story_note:
+        note = msp.add_text(f"{story} | Floor plan", dxfattribs={'height': .30, 'style': text_style, 'layer': story_label_layer})
+        note.set_placement((dx + width / 2, ymin - 1))
+    return dx, xmin, xmax, ymin
+
+
+def create_floor_plan_block(doc, etabs, story, text_style='Standard'):
+    """Create a named DXF block containing beams and columns for one story.
+
+    The block is defined at the ETABS model coordinates (no x/y offset).
+    Caller inserts the block at the desired DXF position via msp.add_blockref().
+
+    ETABS unit must already be set to the target DXF drawing unit (e.g. N/mm)
+    before calling, so that frame coordinates match the rebar scale.
+
+    Args:
+        doc: ezdxf document object; block is added to doc.blocks.
+        etabs: Active EtabsModel instance.
+        story: Story name string.
+        text_style: DXF text style name (must exist in doc).
+
+    Returns:
+        block_name (str): Registered block name for INSERT references.
+    """
+    block_name = f"FLOORPLAN_{story}"
+
+    for layer_name, color in (
+        ('FLOOR_BEAM', 8),
+        ('FLOOR_COLUMN', 3),
+        ('FLOOR_NOTE', 3),
+    ):
+        if layer_name not in doc.layers:
+            doc.layers.add(layer_name, color=color)
+
+    blk = doc.blocks.new(block_name)
+
+    beam_columns = etabs.frame_obj.get_beams_columns_on_stories()
+    ret = beam_columns.get(story, None)
+    if ret is None:
+        return block_name
+
+    beams, columns = ret
+    beam_props = etabs.frame_obj.get_section_type_and_geometry(beams)
+
+    for name in beams:
+        x1, y1, x2, y2 = etabs.frame_obj.get_xy_of_frame_points(name)
+        blk.add_line(
+            (x1, y1), (x2, y2),
+            dxfattribs={'color': 8, 'layer': 'FLOOR_BEAM'},
+        )
+        section_name = etabs.frame_obj.get_section_name(name)
+        xc, yc = (x1 + x2) / 2.0, (y1 + y2) / 2.0
+        angle = math.degrees(math.atan2(y2 - y1, x2 - x1))
+        t = blk.add_text(
+            section_name,
+            dxfattribs={'color': 3, 'style': text_style, 'layer': 'FLOOR_BEAM'},
+        )
+        t.dxf.height = 120.0
+        t.dxf.rotation = angle
+        t.set_placement((xc, yc - 50.0))
+
+    col_props = etabs.frame_obj.get_section_type_and_geometry(columns)
+    for name in columns:
+        x1, y1, x2, y2 = etabs.frame_obj.get_xy_of_frame_points(name)
+        rotation = etabs.SapModel.FrameObj.GetLocalAxes(name)[0]
+        props = col_props.get(name)
+        b = float(props.get('b', 500.0)) if props else 500.0
+        d = float(props.get('d', 500.0)) if props else 500.0
+        polygon = convert_5point_to_8point(x1, y1, b, d, a_=rotation - 90)
+        for p1, p2 in zip(polygon, polygon[1:] + [polygon[0]]):
+            blk.add_line(
+                (p1[0], p1[1]),
+                (p2[0], p2[1]),
+                dxfattribs={'color': 3, 'layer': 'FLOOR_COLUMN'},
+            )
+
+    return block_name
+
 
 def get_beam_columns_coords(etabs, story):
     beam_columns = etabs.frame_obj.get_beams_columns_on_stories()
@@ -105,63 +254,81 @@ def export_to_dxf(
         Open_file: bool=False,
         draw_offset_beam: bool = False,
 ):
+    ezdxf = _get_ezdxf()
     dxf_temp = etabs_api_path / "etabs_api_export" / "templates" / "dxf" / "TEMPLATE_PLANS_OF_STORIES.dxf"
     dwg = ezdxf.readfile(dxf_temp)
-    msp = dwg.modelspace()
     etabs.set_current_unit('kgf', 'm')
-    beam_columns = etabs.frame_obj.get_beams_columns_on_stories()
     dx = 0
     for story, level in etabs.story.storyname_and_levels().items():
-        ret = beam_columns.get(story, None)
-        if ret is None:
-            continue
-        beams, columns = ret
-        frame_props = etabs.frame_obj.get_section_type_and_geometry(beams)
-        block_name = ''.join(random.choices(string.ascii_letters + string.digits, k=50))
-        block = dwg.blocks.new(name=block_name)
-        for name in beams:
-            props = frame_props.get(name)
-            if props:
-                b = props.get('b', 0)
-            else:
-                b = 0
-            x1, y1, x2, y2 = etabs.frame_obj.get_xy_of_frame_points(name)
-            # Draw center line
-            block.add_line((x1 + dx, y1), (x2 + dx, y2), dxfattribs = {'color': 8})
-            if draw_offset_beam and b: # add offset lines
-                offset = b / 2
-                x1_offset, y1_offset, x2_offset, y2_offset = etabs.frame_obj.offset_frame_points(x1, y1, x2, y2, offset, neg=True)
-                block.add_line((x1_offset + dx, y1_offset), (x2_offset + dx, y2_offset), dxfattribs = {'color': 2})
-                x1_offset, y1_offset, x2_offset, y2_offset = etabs.frame_obj.offset_frame_points(x1, y1, x2, y2, offset, neg=False)
-                block.add_line((x1_offset + dx, y1_offset), (x2_offset + dx, y2_offset), dxfattribs = {'color': 2})
-            section_name = etabs.frame_obj.get_section_name(name)
-            xc = (x1 + x2) / 2
-            yc = (y1 + y2) / 2
-            mtext = block.add_mtext(section_name, dxfattribs = {'color': 3, 'style': 'ROMANT'})
-            mtext.set_location(insert=(xc + dx, yc - 0.05), attachment_point=2)
-            if (x2 - x1) == 0:
-                rotation = 90
-            else:
-                rotation = math.degrees(math.atan((y2 - y1) / (x2 - x1)))
-            mtext.dxf.rotation = rotation
-            mtext.dxf.char_height = .12
-        frame_props = etabs.frame_obj.get_section_type_and_geometry(columns)
-        for name in columns:
-            x1, y1, x2, y2 = etabs.frame_obj.get_xy_of_frame_points(name)
-            rotation = etabs.SapModel.FrameObj.GetLocalAxes(name)[0]
-            props = frame_props.get(name)
-            b = props.get('b', .5)
-            d = props.get('d', .5)
-            polygon = convert_5point_to_8point(x1, y1, b, d, a_=rotation - 90)
-            for p1, p2 in zip(polygon, polygon[1:] + [polygon[0]]):
-                block.add_line((p1[0] + dx, p1[1]), (p2[0] + dx, p2[1]), dxfattribs = {'color': 3})
-        xmin, ymin, xmax, ymax = etabs.story.get_story_boundbox(story, len_unit='m')
-        block.add_text(f"Elevation: {int(level * 100)}", dxfattribs={'height': .30, 'style': 'ROMANT'}).set_pos((dx + (xmax - xmin) / 2, ymin - 1))
-        dx += xmax * 1.2
-        msp.add_blockref(block_name, (0 , 0))
+        _, xmin, xmax, _ = draw_story_plan(dwg, etabs, story, dx=dx, draw_offset_beam=draw_offset_beam, text_style='Standard')
+        dx += (float(xmax) - float(xmin)) * 1.2
     dwg.saveas(filename)
     if Open_file:
         open_file(filename=filename)
+
+
+def export_to_dxf_slab_rebars(
+    etabs,
+    filename,
+    Open_file: bool=False,
+    stories: Optional[Sequence[str]] = None,
+    strip_objects: Optional[Sequence[str]] = None,
+    layers: Optional[Sequence[str]] = None,
+    top_bottom: str='both',
+    statuses: Optional[Sequence[str]] = None,
+    solution_key: str='knee_point',
+    optimizer_params: Optional[dict] = None,
+    top_color: int = 5,
+    bot_color: int = 3,
+    story_note_label: str = 'Slab reinforcement',
+    draw_floor_plan: bool = True,
+):
+    """Export slab strip rebars to DXF using ETABS design table data.
+
+    This function reads slab flexure/shear design rebar demand from ETABS,
+    runs the strip optimizer per (Story, StripObject, Layer), and writes a
+    single DXF drawing.
+    """
+    from rebars import RebarOptimizer
+
+    optimizer = RebarOptimizer(params=(optimizer_params or {}))
+    bridge = optimizer.run_from_etabs_slab(
+        database=etabs.database,
+        stories=stories,
+        strip_objects=strip_objects,
+        layers=layers,
+        top_bottom=top_bottom,
+        statuses=statuses,
+    )
+    optimizer.export_etabs_slab_to_dxf(
+        etabs=etabs,
+        bridge_result=bridge,
+        output_path=str(filename),
+        solution_key=solution_key,
+        top_color=top_color,
+        bot_color=bot_color,
+        story_note_label=story_note_label,
+        draw_floor_plan=draw_floor_plan,
+    )
+    if Open_file:
+        open_file(filename=filename)
+    return bridge
+
+
+def _add_slab_story_note(msp, story: str, level: float, x: float, y: float, label: str = 'Slab reinforcement'):
+    note = msp.add_text(f"{story} | {int(round(level * 100))} | {label}", dxfattribs={'height': 220.0, 'style': 'ROMANT', 'layer': 'FLOOR_NOTE'})
+    note.set_placement((x, y))
+
+
+def _add_bar_label(msp, text: str, x1: float, y1: float, x2: float, y2: float, layer_name: str):
+    if not text:
+        return
+    angle = math.degrees(math.atan2(y2 - y1, x2 - x1))
+    tx = (x1 + x2) / 2.0
+    ty = (y1 + y2) / 2.0
+    label = msp.add_text(text, dxfattribs={'layer': layer_name, 'height': 180.0, 'style': 'ROMANT'})
+    label.dxf.rotation = angle
+    label.set_placement((tx, ty), attachment_point=5)
 
 
 def add_text_along_line(x1, y1, x2, y2, block, text_top, text_bottom, 
@@ -308,6 +475,7 @@ def export_to_dxf_beam_rebars(
         ignore_rebar_area: float=0.2, # cm
 
 ):
+    ezdxf = _get_ezdxf()
     dxf_temp = etabs_api_path / "etabs_api_export" / "templates" / "dxf" / "TEMPLATE_PLANS_OF_STORIES.dxf"
     dwg = ezdxf.readfile(dxf_temp)
     msp = dwg.modelspace()

@@ -34,6 +34,7 @@ from itertools import combinations_with_replacement
 from typing import Dict, List, Optional, Sequence, Tuple, Union
 
 import math
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
@@ -675,6 +676,284 @@ class RebarOptimizer:
             written[fmt_l] = path
         return written
 
+    def run_from_etabs_slab(
+        self,
+        database,
+        stories: Optional[Sequence[str]] = None,
+        strip_objects: Optional[Sequence[str]] = None,
+        layers: Optional[Sequence[str]] = None,
+        top_bottom: str = "both",
+        statuses: Optional[Sequence[str]] = None,
+        strip_geometry: Optional[dict] = None,
+    ) -> dict:
+        """Bridge ETABS slab table output to optimizer runs per strip."""
+        df = database.get_slab_rebars_for_drawing(
+            stories=stories,
+            strip_objects=strip_objects,
+            layers=layers,
+            top_bottom=top_bottom,
+            statuses=statuses,
+        )
+        if df is None or len(df) == 0:
+            return {"input": df, "strips": {}}
+
+        strip_results: Dict[Tuple[str, str, str], dict] = {}
+        group_cols = ["Story", "StripObject", "Layer"]
+        for (story, strip_obj, layer), grp in df.groupby(group_cols):
+            top_grp = grp[grp["Face"] == "TOP"][["Station", "Area"]]
+            bot_grp = grp[grp["Face"] == "BOT"][["Station", "Area"]]
+
+            top_map = top_grp.groupby("Station")["Area"].max().to_dict()
+            bot_map = bot_grp.groupby("Station")["Area"].max().to_dict()
+            stations = sorted(set(top_map.keys()) | set(bot_map.keys()))
+            if len(stations) < 2:
+                continue
+
+            required_top = [float(top_map.get(s, 0.0)) for s in stations]
+            required_bot = [float(bot_map.get(s, 0.0)) for s in stations]
+            strip_name = f"{story}|{strip_obj}|{layer}"
+            strip_results[(story, strip_obj, layer)] = self.run_from_arrays(
+                stations=stations,
+                required_top=required_top,
+                required_bot=required_bot,
+                strip_name=strip_name,
+                strip_geometry=strip_geometry,
+            )
+
+        return {"input": df, "strips": strip_results}
+
+    def export_etabs_slab_to_dxf(
+        self,
+        etabs,
+        bridge_result: dict,
+        output_path: str,
+        solution_key: str = "knee_point",
+        top_color: int = 5,
+        bot_color: int = 3,
+        story_note_label: str = "Slab reinforcement",
+        draw_floor_plan: bool = True,
+    ) -> None:
+        """Export slab-strip optimizer layouts (from ETABS bridge) to one DXF."""
+        try:
+            import ezdxf
+            from ezdxf.entities.text import TextEntityAlignment
+        except ImportError as exc:
+            raise ImportError(
+                "Install ezdxf to enable DXF export "
+                "(pip install etabs-api[dxf] or pip install ezdxf)."
+            ) from exc
+
+        strips = (bridge_result or {}).get("strips", {})
+        source_df = (bridge_result or {}).get("input", None)
+        if not strips:
+            raise ValueError("bridge_result contains no strip optimization results.")
+        if source_df is None or len(source_df) == 0:
+            raise ValueError("bridge_result input data is required for GlobalX/GlobalY based DXF export.")
+        if "GlobalX" not in source_df.columns or "GlobalY" not in source_df.columns:
+            raise ValueError("bridge_result input data must include GlobalX and GlobalY columns.")
+
+        doc = ezdxf.new("R2010")
+        msp = doc.modelspace()
+
+        for layer_name, color in (
+            ("REBAR_TOP", int(top_color)),
+            ("REBAR_BOT", int(bot_color)),
+            ("FLOOR_NOTE", 3),
+        ):
+            if layer_name not in doc.layers:
+                doc.layers.add(layer_name, color=color)
+            else:
+                doc.layers.get(layer_name).dxf.color = color
+
+        stories_in_data = sorted({k[0] for k in strips.keys()})
+        try:
+            story_order = [s for s in etabs.story.storyname_and_levels().keys() if s in stories_in_data]
+        except Exception:
+            story_order = list(stories_in_data)
+        for s in stories_in_data:
+            if s not in story_order:
+                story_order.append(s)
+
+        create_floor_plan_block_fn = None
+        if draw_floor_plan:
+            try:
+                from etabs_api.etabs_api_export.export_plans_to_dxf import create_floor_plan_block as _cfpb
+                create_floor_plan_block_fn = _cfpb
+            except Exception as exc:
+                raise RuntimeError(
+                    "draw_floor_plan=True but create_floor_plan_block import failed; "
+                    "cannot draw beams/columns in slab DXF export."
+                ) from exc
+
+        story_x_offset: Dict[str, float] = {}
+        dx = 0.0
+        min_story_gap = 1500.0
+        for story in story_order:
+            story_x_offset[story] = dx
+            df_story = source_df[source_df["Story"] == story]
+            if len(df_story):
+                width = float(df_story["GlobalX"].max() - df_story["GlobalX"].min())
+            else:
+                width = 0.0
+            if width <= 0:
+                try:
+                    xmin, ymin, xmax, ymax = etabs.story.get_story_boundbox(story, len_unit='m')
+                    width = (float(xmax) - float(xmin)) * 1000.0
+                except Exception:
+                    width = 0.0
+            if width <= 0:
+                width = 10000.0
+            dx += (width * 1.3) + min_story_gap
+
+        y_span = float(source_df["GlobalY"].max() - source_df["GlobalY"].min()) if len(source_df) else 0.0
+        if y_span <= 0:
+            y_span = 4000.0
+        face_y_offset = {
+            "TOP": 0.0,
+            "BOT": -(y_span * 1.4),
+        }
+
+        if create_floor_plan_block_fn is not None:
+            try:
+                etabs.set_current_unit('N', 'mm')
+            except Exception:
+                pass
+            for story in story_order:
+                x_off = float(story_x_offset.get(story, 0.0))
+                block_name = create_floor_plan_block_fn(doc, etabs, story)
+                msp.add_blockref(block_name, insert=(x_off, face_y_offset["TOP"]), dxfattribs={"layer": "0"})
+                msp.add_blockref(block_name, insert=(x_off, face_y_offset["BOT"]), dxfattribs={"layer": "0"})
+
+        story_levels = {}
+        try:
+            story_levels = dict(etabs.story.storyname_and_levels())
+        except Exception:
+            story_levels = {}
+        for story in story_order:
+            df_story = source_df[source_df["Story"] == story]
+            if len(df_story) == 0:
+                continue
+            level = float(story_levels.get(story, 0.0))
+            x_off = float(story_x_offset.get(story, 0.0))
+            note_x = float(df_story["GlobalX"].min()) + x_off
+            note_y = float(df_story["GlobalY"].min()) + face_y_offset["BOT"] - (0.10 * y_span)
+            note = msp.add_text(
+                f"{story} | {int(round(level * 100))} | {story_note_label}",
+                dxfattribs={"layer": "FLOOR_NOTE", "height": 220.0, "style": "Standard"},
+            )
+            note.set_placement((note_x, note_y))
+
+        def _pick_layout(run_result: dict) -> dict:
+            solutions = run_result.get("solutions", {})
+            layout = solutions.get(solution_key)
+            if layout is None:
+                layout = solutions.get("min_weight")
+            if layout is None:
+                pareto = solutions.get("pareto", [])
+                if pareto:
+                    layout = pareto[0]
+            if layout is None:
+                designs = run_result.get("top", {}).get("regions", []) + run_result.get("bottom", {}).get("regions", [])
+                layout = {"designs": designs}
+            return layout
+
+        ordered_items = sorted(
+            strips.items(),
+            key=lambda kv: (
+                story_order.index(kv[0][0]) if kv[0][0] in story_order else len(story_order),
+                kv[0][1],
+                kv[0][2],
+            ),
+        )
+
+        drawn_region_count = 0
+        for (story, strip_obj, layer), run_result in ordered_items:
+            x_offset = float(story_x_offset.get(story, 0.0))
+            strip_df = source_df[
+                (source_df["Story"] == story)
+                & (source_df["StripObject"] == strip_obj)
+                & (source_df["Layer"] == layer)
+            ].copy()
+            if len(strip_df) == 0:
+                continue
+
+            strip_points = (
+                strip_df.groupby("Station", as_index=False)[["GlobalX", "GlobalY"]]
+                .mean()
+                .sort_values("Station")
+            )
+            if len(strip_points) < 2:
+                continue
+
+            s_vals = strip_points["Station"].to_numpy(dtype=float)
+            x_vals = strip_points["GlobalX"].to_numpy(dtype=float)
+            y_vals = strip_points["GlobalY"].to_numpy(dtype=float)
+
+            def _xy_at_station(station: float) -> Tuple[float, float]:
+                st = float(np.clip(station, s_vals[0], s_vals[-1]))
+                x = float(np.interp(st, s_vals, x_vals))
+                y = float(np.interp(st, s_vals, y_vals))
+                return x, y
+
+            layout = _pick_layout(run_result)
+            designs = layout.get("designs", [])
+            if not designs:
+                continue
+
+            for d in designs:
+                is_top = d.get("layer", "TOP").upper() == "TOP"
+                layer_name = "REBAR_TOP" if is_top else "REBAR_BOT"
+                face_key = "TOP" if is_top else "BOT"
+                x1, y1 = _xy_at_station(float(d["start"]))
+                x2, y2 = _xy_at_station(float(d["end"]))
+                x1 += x_offset
+                x2 += x_offset
+                y1 += face_y_offset[face_key]
+                y2 += face_y_offset[face_key]
+
+                geom_len = math.hypot(x2 - x1, y2 - y1)
+                if geom_len <= 1e-6:
+                    continue
+
+                msp.add_lwpolyline([(x1, y1), (x2, y2)], dxfattribs={"layer": layer_name})
+                drawn_region_count += 1
+
+                label = self._bars_text(d.get("bars", []))
+                length_mm = float(d.get("length", abs(float(d["end"]) - float(d["start"]))))
+                length_cm = int(round(length_mm / 10.0))
+                txt = f"{label} L={length_cm}".strip()
+                if txt and length_cm > 0:
+                    angle = math.degrees(math.atan2(y2 - y1, x2 - x1))
+                    tx = (x1 + x2) / 2.0
+                    ty = (y1 + y2) / 2.0
+                    text = msp.add_text(
+                        txt,
+                        dxfattribs={"layer": layer_name, "height": 180.0, "style": "Standard"},
+                    )
+                    text.dxf.rotation = angle
+                    text.set_placement((tx, ty), align=TextEntityAlignment.MIDDLE_CENTER)
+
+        if drawn_region_count == 0:
+            raise ValueError(
+                "No drawable slab rebar regions were generated. "
+                "Run slab design in ETABS and verify the table 'Concrete Slab Design - Flexure and Shear Data' "
+                "contains valid stations/areas for the selected filters."
+            )
+
+        auditor = doc.audit()
+        if auditor.errors:
+            preview = "; ".join(str(e) for e in auditor.errors[:5])
+            raise ValueError(f"DXF audit reported errors before save: {preview}")
+        if auditor.fixes:
+            preview = "; ".join(getattr(f, "message", str(f)) for f in auditor.fixes[:5])
+            raise ValueError(f"DXF audit required fixes before save: {preview}")
+
+        doc.saveas(output_path)
+        out_path = Path(output_path)
+        tail = out_path.read_bytes()[-2048:]
+        if b"ENDSEC" not in tail or b"EOF" not in tail:
+            raise IOError(f"DXF save verification failed: ENDSEC/EOF missing in {out_path}")
+
     def run(self, excel_path: str) -> dict:
         """Compatibility placeholder for original API shape.
 
@@ -1183,7 +1462,7 @@ class RebarOptimizer:
         Returns:
             Text like 2phi12+1phi10.
         """
-        return "+".join(f"{count}{name}" for name, count in bars)
+        return "+".join(f"{count}T{int(self._diameter(name))}" for name, count in bars)
 
     def _diameter(self, bar_name: str) -> float:
         """Extract diameter number from a bar token.
