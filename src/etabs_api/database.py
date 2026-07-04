@@ -8,6 +8,8 @@ from numpy import int16
 import pandas as pd
 pd.options.mode.chained_assignment = None
 
+from .python_functions import change_unit
+
 
 __all__ = ['DatabaseTables']
 
@@ -86,15 +88,19 @@ class DatabaseTables:
             data = self.reshape_data(fields, data)
         return data
 
+    @change_unit(force='N', length='mm')
     def read_slab_design_rebars(self):
         # Run analysis and start slab design to ensure the slab design tables are up to date
-        self.etabs.run_analysis()
-        self.etabs.start_slab_design()
         table_key = self.table_name_that_containe_texts(
             ('Concrete Slab Design', 'Flexure', 'Shear Data')
         )
         if table_key is None:
-            return None
+            self.etabs.start_slab_design()
+            table_key = self.table_name_that_containe_texts(
+                ('Concrete Slab Design', 'Flexure', 'Shear Data')
+            )
+            if table_key is None:
+                return None
 
         df = self.read(table_key, to_dataframe=True)
         if df is None:
@@ -141,6 +147,83 @@ class DatabaseTables:
         rebars_df['FTopArea'] = rebars_df[['FTopArea', 'FTopAMin']].max(axis=1)
         rebars_df['FBotArea'] = rebars_df[['FBotArea', 'FBotAMin']].max(axis=1)
         return rebars_df
+
+    def filter_slab_design_rebars(
+            self,
+            data: Union[pd.DataFrame, None] = None,
+            stories: Union[Iterable, None] = None,
+            strip_objects: Union[Iterable, None] = None,
+            layers: Union[Iterable, None] = None,
+            statuses: Union[Iterable, None] = None,
+            ) -> Union[pd.DataFrame, None]:
+        if data is None:
+            data = self.read_slab_design_rebars()
+        if data is None:
+            return None
+
+        df = data.copy()
+        if stories is not None:
+            stories = set(stories)
+            df = df[df['Story'].isin(stories)]
+        if strip_objects is not None:
+            strip_objects = set(strip_objects)
+            df = df[df['StripObject'].isin(strip_objects)]
+        if layers is not None:
+            layers = set(layers)
+            df = df[df['Layer'].isin(layers)]
+        if statuses is not None:
+            statuses = set(statuses)
+            df = df[df['Status'].isin(statuses)]
+
+        return df.sort_values(['Story', 'StripObject', 'Layer', 'Station']).reset_index(drop=True)
+
+    def get_slab_rebars_for_drawing(
+            self,
+            stories: Union[Iterable, None] = None,
+            strip_objects: Union[Iterable, None] = None,
+            layers: Union[Iterable, None] = None,
+            top_bottom: str = 'both',
+            statuses: Union[Iterable, None] = None,
+            ) -> Union[pd.DataFrame, None]:
+        """Return slab strip rebars in long format for plotting/drawing.
+
+        Output columns:
+            Story, StripObject, Layer, Station, Face, Area,
+            GlobalX, GlobalY, Status, VArea
+        """
+        df = self.filter_slab_design_rebars(
+            stories=stories,
+            strip_objects=strip_objects,
+            layers=layers,
+            statuses=statuses,
+        )
+        if df is None:
+            return None
+
+        tb = str(top_bottom).strip().lower()
+        if tb not in ('top', 'bot', 'both'):
+            print("top_bottom must be one of: 'top', 'bot', 'both'.")
+            return None
+
+        faces = []
+        if tb in ('top', 'both'):
+            top_df = df[['Story', 'StripObject', 'Layer', 'Station', 'FTopArea', 'GlobalX', 'GlobalY', 'Status', 'VArea']].copy()
+            top_df = top_df.rename(columns={'FTopArea': 'Area'})
+            top_df['Face'] = 'TOP'
+            faces.append(top_df)
+        if tb in ('bot', 'both'):
+            bot_df = df[['Story', 'StripObject', 'Layer', 'Station', 'FBotArea', 'GlobalX', 'GlobalY', 'Status', 'VArea']].copy()
+            bot_df = bot_df.rename(columns={'FBotArea': 'Area'})
+            bot_df['Face'] = 'BOT'
+            faces.append(bot_df)
+
+        if not faces:
+            return None
+
+        out = pd.concat(faces, ignore_index=True)
+        cols = ['Story', 'StripObject', 'Layer', 'Station', 'Face', 'Area', 'GlobalX', 'GlobalY', 'Status', 'VArea']
+        out = out[cols]
+        return out.sort_values(['Story', 'StripObject', 'Layer', 'Face', 'Station']).reset_index(drop=True)
 
     @staticmethod
     def unique_data(data):

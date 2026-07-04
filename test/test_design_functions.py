@@ -8,8 +8,8 @@ import numpy as np
 etabs_api_path = Path(__file__).parent.parent / 'src'
 sys.path.insert(0, str(etabs_api_path))
 
-from python_functions import get_temp_filepath
-import design_functions
+from etabs_api.python_functions import get_temp_filepath
+from etabs_api import design_functions
 
 
 

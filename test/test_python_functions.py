@@ -5,7 +5,7 @@ import pytest
 etabs_api_path = Path(__file__).parent.parent / 'src'
 sys.path.insert(0, str(etabs_api_path))
 
-import python_functions
+from etabs_api import python_functions
 
 
 def test_flatten_list():

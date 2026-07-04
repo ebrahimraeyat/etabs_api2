@@ -99,6 +99,17 @@ class OptimizerParams:
             "phi25": 490.9,
         }
     )
+    # User-controllable bar selection:
+    #   allowed_bar_sizes: subset of rebar_database keys to actually use.
+    #       None => use all. Default workflow prefers phi10/phi12.
+    #   bar_priority: preference order (most preferred first). Bars not listed
+    #       fall back to the built-in order. None => built-in order.
+    #   single_size_only: when True, a region uses a single diameter only
+    #       (e.g. 2phi12, 3phi12); mixed-diameter combos (e.g. 2phi8+1phi12)
+    #       are disabled.
+    allowed_bar_sizes: Optional[Sequence[str]] = None
+    bar_priority: Optional[Sequence[str]] = None
+    single_size_only: bool = False
 
 
 class RebarOptimizer:
@@ -111,8 +122,27 @@ class RebarOptimizer:
             params: Optional dictionary matching OptimizerParams field names.
         """
         self.params = OptimizerParams(**(params or {}))
-        self._bar_names = list(self.params.rebar_database.keys())
-        self._preferred_order = ["phi12", "phi14", "phi16", "phi10", "phi18", "phi8", "phi20", "phi22", "phi25"]
+        all_names = list(self.params.rebar_database.keys())
+        # Restrict to user-selected sizes when provided (keep DB order).
+        if self.params.allowed_bar_sizes:
+            allowed = [n for n in all_names if n in set(self.params.allowed_bar_sizes)]
+            self._bar_names = allowed if allowed else all_names
+        else:
+            self._bar_names = all_names
+        # Preference order: user priority first, then built-in defaults for the
+        # rest so every bar in the database has a defined penalty index.
+        default_order = ["phi12", "phi14", "phi16", "phi10", "phi18", "phi8", "phi20", "phi22", "phi25"]
+        if self.params.bar_priority:
+            pref = [n for n in self.params.bar_priority if n in self.params.rebar_database]
+        else:
+            pref = []
+        for n in default_order:
+            if n not in pref:
+                pref.append(n)
+        for n in all_names:  # ensure custom DB keys are covered too
+            if n not in pref:
+                pref.append(n)
+        self._preferred_order = pref
         self._diam_order_index = {name: i for i, name in enumerate(self._preferred_order)}
         self.scorer = ConstructabilityScorer(
             ConstructabilityWeights(
@@ -303,6 +333,8 @@ class RebarOptimizer:
         candidates: List[dict] = []
         for n in range(1, self.params.max_bars_per_point + 1):
             for combo in combinations_with_replacement(self._bar_names, n):
+                if self.params.single_size_only and len(set(combo)) > 1:
+                    continue
                 area = float(sum(self.params.rebar_database[c] for c in combo))
                 if area < required_area:
                     continue
@@ -686,7 +718,22 @@ class RebarOptimizer:
         statuses: Optional[Sequence[str]] = None,
         strip_geometry: Optional[dict] = None,
     ) -> dict:
-        """Bridge ETABS slab table output to optimizer runs per strip."""
+        """Bridge ETABS slab table output to optimizer runs per strip.
+
+        Args:
+            database: ETABS database interface (expects
+                ``get_slab_rebars_for_drawing`` method).
+            stories: Optional story filter.
+            strip_objects: Optional strip name filter.
+            layers: Optional layer filter (e.g. A/B/Other).
+            top_bottom: One of ``top``, ``bot``, ``both``.
+            statuses: Optional status filter.
+            strip_geometry: Optional geometry passed to ``run_from_arrays``.
+
+        Returns:
+            Dict with ``input`` DataFrame and ``strips`` results keyed by
+            ``(Story, StripObject, Layer)``.
+        """
         df = database.get_slab_rebars_for_drawing(
             stories=stories,
             strip_objects=strip_objects,
@@ -733,7 +780,14 @@ class RebarOptimizer:
         story_note_label: str = "Slab reinforcement",
         draw_floor_plan: bool = True,
     ) -> None:
-        """Export slab-strip optimizer layouts (from ETABS bridge) to one DXF."""
+        """Export slab-strip optimizer layouts (from ETABS bridge) to one DXF.
+
+        Args:
+            etabs: Active ETABS model object (for story order/boundboxes).
+            bridge_result: Output of ``run_from_etabs_slab``.
+            output_path: Target DXF path.
+            solution_key: Preferred solution key, e.g. ``knee_point``.
+        """
         try:
             import ezdxf
             from ezdxf.entities.text import TextEntityAlignment
@@ -926,6 +980,24 @@ class RebarOptimizer:
                     angle = math.degrees(math.atan2(y2 - y1, x2 - x1))
                     tx = (x1 + x2) / 2.0
                     ty = (y1 + y2) / 2.0
+                    # Keep horizontal centering at midpoint, then move labels
+                    # off the bar by a normal offset and slightly upward in
+                    # global +Y for better readability.
+                    dx_bar = x2 - x1
+                    dy_bar = y2 - y1
+                    bar_len = math.hypot(dx_bar, dy_bar)
+                    if bar_len > 1e-9:
+                        n1x, n1y = -dy_bar / bar_len, dx_bar / bar_len
+                        n2x, n2y = -n1x, -n1y
+                        nx, ny = (n1x, n1y) if n1y >= n2y else (n2x, n2y)
+                    else:
+                        nx, ny = 0.0, 1.0
+
+                    label_offset_normal = 180.0
+                    label_offset_up = 80.0
+                    tx += nx * label_offset_normal
+                    ty += ny * label_offset_normal + label_offset_up
+
                     text = msp.add_text(
                         txt,
                         dxfattribs={"layer": layer_name, "height": 180.0, "style": "Standard"},
@@ -1289,6 +1361,8 @@ class RebarOptimizer:
 
         for n in range(1, self.params.max_bars_per_point + 1):
             for combo in combinations_with_replacement(names, n):
+                if self.params.single_size_only and len(set(combo)) > 1:
+                    continue
                 area = float(sum(self.params.rebar_database[c] for c in combo))
                 if area < required_area:
                     continue

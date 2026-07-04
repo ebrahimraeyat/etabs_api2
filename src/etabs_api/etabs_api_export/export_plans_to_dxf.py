@@ -160,6 +160,7 @@ def create_floor_plan_block(doc, etabs, story, text_style='Standard'):
 
     for layer_name, color in (
         ('FLOOR_BEAM', 8),
+        ('FLOOR_BEAM_OFFSET', 2),
         ('FLOOR_COLUMN', 3),
         ('FLOOR_NOTE', 3),
     ):
@@ -176,22 +177,49 @@ def create_floor_plan_block(doc, etabs, story, text_style='Standard'):
     beams, columns = ret
     beam_props = etabs.frame_obj.get_section_type_and_geometry(beams)
 
+    def _offset_points(x1, y1, x2, y2, offset, neg=False):
+        if hasattr(etabs.frame_obj, 'offset_frame_points'):
+            return etabs.frame_obj.offset_frame_points(x1, y1, x2, y2, offset, neg=neg)
+        # Fallback for test mocks: geometric parallel offset.
+        dx = x2 - x1
+        dy = y2 - y1
+        length = math.hypot(dx, dy)
+        if length <= 1e-12:
+            return x1, y1, x2, y2
+        nx = -dy / length
+        ny = dx / length
+        if neg:
+            nx *= -1.0
+            ny *= -1.0
+        return (
+            x1 + nx * offset,
+            y1 + ny * offset,
+            x2 + nx * offset,
+            y2 + ny * offset,
+        )
+
     for name in beams:
+        props = beam_props.get(name)
+        b = float(props.get('b', 0.0)) if props else 0.0
         x1, y1, x2, y2 = etabs.frame_obj.get_xy_of_frame_points(name)
         blk.add_line(
             (x1, y1), (x2, y2),
             dxfattribs={'color': 8, 'layer': 'FLOOR_BEAM'},
         )
-        section_name = etabs.frame_obj.get_section_name(name)
-        xc, yc = (x1 + x2) / 2.0, (y1 + y2) / 2.0
-        angle = math.degrees(math.atan2(y2 - y1, x2 - x1))
-        t = blk.add_text(
-            section_name,
-            dxfattribs={'color': 3, 'style': text_style, 'layer': 'FLOOR_BEAM'},
-        )
-        t.dxf.height = 120.0
-        t.dxf.rotation = angle
-        t.set_placement((xc, yc - 50.0))
+        if b > 0:
+            offset = b / 2.0
+            x1_offset, y1_offset, x2_offset, y2_offset = _offset_points(x1, y1, x2, y2, offset, neg=True)
+            blk.add_line(
+                (x1_offset, y1_offset),
+                (x2_offset, y2_offset),
+                dxfattribs={'color': 2, 'layer': 'FLOOR_BEAM_OFFSET'},
+            )
+            x1_offset, y1_offset, x2_offset, y2_offset = _offset_points(x1, y1, x2, y2, offset, neg=False)
+            blk.add_line(
+                (x1_offset, y1_offset),
+                (x2_offset, y2_offset),
+                dxfattribs={'color': 2, 'layer': 'FLOOR_BEAM_OFFSET'},
+            )
 
     col_props = etabs.frame_obj.get_section_type_and_geometry(columns)
     for name in columns:
