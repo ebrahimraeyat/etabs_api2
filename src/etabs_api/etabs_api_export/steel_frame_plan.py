@@ -1,0 +1,398 @@
+import math
+from pathlib import Path
+from typing import Dict, Iterable, Optional, Sequence, Tuple
+
+from ..python_functions import open_file
+from .dxf_helpers import (
+    create_drawing,
+    create_layers,
+    draw_fixed_symbol,
+    draw_hatched_beam,
+    draw_line,
+    draw_pin_symbol,
+)
+
+
+def _get_ezdxf():
+    try:
+        import ezdxf
+    except ImportError as exc:
+        raise ImportError(
+            "Install ezdxf to enable DXF export "
+            "(pip install etabs-api[dxf] or pip install ezdxf)."
+        ) from exc
+    return ezdxf
+
+
+def _round_point(point: Tuple[float, float], tolerance: float = 1e-6) -> Tuple[float, float]:
+    return (round(point[0] / tolerance) * tolerance, round(point[1] / tolerance) * tolerance)
+
+
+def _shorten_line_segment(
+    x1: float,
+    y1: float,
+    x2: float,
+    y2: float,
+    reduce_start: float,
+    reduce_end: float,
+) -> Tuple[float, float, float, float]:
+    length = math.hypot(x2 - x1, y2 - y1)
+    if length <= 1e-12 or reduce_start + reduce_end <= 0.0:
+        return x1, y1, x2, y2
+    if reduce_start + reduce_end >= length:
+        return x1, y1, x2, y2
+    ux = (x2 - x1) / length
+    uy = (y2 - y1) / length
+    return (
+        x1 + ux * reduce_start,
+        y1 + uy * reduce_start,
+        x2 - ux * reduce_end,
+        y2 - uy * reduce_end,
+    )
+
+
+def _trim_beam_endpoints(
+    beam_positions: Dict[str, Tuple[float, float, float, float]],
+    trim_size: float = 0.05,
+    tolerance: float = 1e-6,
+) -> Dict[str, Tuple[float, float, float, float]]:
+    endpoint_map: Dict[Tuple[float, float], int] = {}
+    for coords in beam_positions.values():
+        p1 = _round_point((coords[0], coords[1]), tolerance)
+        p2 = _round_point((coords[2], coords[3]), tolerance)
+        endpoint_map[p1] = endpoint_map.get(p1, 0) + 1
+        endpoint_map[p2] = endpoint_map.get(p2, 0) + 1
+
+    trimmed: Dict[str, Tuple[float, float, float, float]] = {}
+    for name, coords in beam_positions.items():
+        x1, y1, x2, y2 = coords
+        p1 = _round_point((x1, y1), tolerance)
+        p2 = _round_point((x2, y2), tolerance)
+        offset_start = trim_size if endpoint_map.get(p1, 0) > 1 else 0.0
+        offset_end = trim_size if endpoint_map.get(p2, 0) > 1 else 0.0
+        trimmed[name] = _shorten_line_segment(x1, y1, x2, y2, offset_start, offset_end)
+    return trimmed
+
+
+def _normalize_angle(angle: float) -> float:
+    if abs(angle) > 90.0:
+        angle -= 180.0 if angle > 0.0 else -180.0
+    return angle
+
+
+def _section_label(entity, text: str, x1: float, y1: float, x2: float, y2: float,
+                   offset: float = 0.0) -> None:
+    if not text:
+        return
+    mx = (x1 + x2) / 2.0
+    my = (y1 + y2) / 2.0
+    angle = math.degrees(math.atan2(y2 - y1, x2 - x1))
+    angle = _normalize_angle(angle)
+    length = math.hypot(x2 - x1, y2 - y1)
+    if length > 1e-6:
+        ux = (x2 - x1) / length
+        uy = (y2 - y1) / length
+        nx = -uy
+        ny = ux
+        mx += nx * offset
+        my += ny * offset
+    text_entity = entity.add_text(text, dxfattribs={'layer': 'STEEL_LABEL', 'color': 3})
+    text_entity.dxf.height = 0.12
+    text_entity.dxf.rotation = angle
+    text_entity.set_placement((mx, my))
+
+
+def _connection_symbol_position(
+    x1: float,
+    y1: float,
+    x2: float,
+    y2: float,
+    at_start: bool,
+    offset: float = 0.0,
+) -> Tuple[float, float]:
+    length = math.hypot(x2 - x1, y2 - y1)
+    if length <= 1e-12:
+        return (x1, y1)
+    ux = (x2 - x1) / length
+    uy = (y2 - y1) / length
+    if at_start:
+        return (x1 + ux * offset, y1 + uy * offset)
+    return (x2 - ux * offset, y2 - uy * offset)
+
+
+def _connection_type(etabs, name: str) -> Tuple[str, str]:
+    try:
+        releases = etabs.SapModel.FrameObj.GetReleases(name)
+    except Exception:
+        return 'pinned', 'pinned'
+
+    if not releases or len(releases) < 2:
+        return 'pinned', 'pinned'
+
+    def _classify(release: Tuple[bool, ...]) -> str:
+        if all(release):
+            return 'pinned'
+        if not any(release):
+            return 'fixed'
+        return 'pinned'
+
+    return _classify(releases[0]), _classify(releases[1])
+
+
+def _classify_main_beams(
+    frame_props: Dict[str, Dict[str, float]],
+) -> Sequence[str]:
+    depths = [props.get('d', 0.0) for props in frame_props.values() if props]
+    if not depths:
+        return []
+    min_depth = min(depths)
+    max_depth = max(depths)
+    if max_depth - min_depth < 1e-3:
+        return list(frame_props.keys())
+    threshold = (max_depth + min_depth) / 2.0
+    return [name for name, props in frame_props.items() if props.get('d', 0.0) >= threshold]
+
+
+def _make_names_list(value):
+    if value is None:
+        return []
+    if isinstance(value, str):
+        return [value]
+    try:
+        return list(value)
+    except TypeError:
+        return [value]
+
+
+def _safe_float(value, default=0.0):
+    try:
+        if value is None or value == '':
+            return default
+        return float(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def _get_section_plan_size(etabs, section_name: str, fallback_props: Optional[Dict[str, float]] = None) -> Tuple[float, float]:
+    width = 0.075
+    depth = 0.075
+    if fallback_props is not None:
+        width = _safe_float(fallback_props.get('b', width), width)
+        depth = _safe_float(fallback_props.get('d', depth), depth)
+        if width > 0 and depth > 0:
+            return width, depth
+
+    if not hasattr(etabs, 'prop_frame'):
+        return width, depth
+
+    rect = etabs.prop_frame.get_rectangle(section_name)
+    if rect and len(rect) >= 4:
+        depth = _safe_float(rect[2], depth)
+        width = _safe_float(rect[3], width)
+        if width > 0 and depth > 0:
+            return width, depth
+
+    isec = etabs.prop_frame.get_i_section(section_name)
+    if isec and len(isec) >= 2:
+        depth = _safe_float(isec[0], depth)
+        width = _safe_float(isec[1], width)
+        if width > 0 and depth > 0:
+            return width, depth
+
+    tube = etabs.prop_frame.get_tube(section_name)
+    if tube and len(tube) >= 2:
+        depth = _safe_float(tube[0], depth)
+        width = _safe_float(tube[1], width)
+        if width > 0 and depth > 0:
+            return width, depth
+
+    return width, depth
+
+
+def _rectangle_polygon(cx: float, cy: float, width: float, height: float, angle_deg: float = 0.0):
+    theta = math.radians(angle_deg)
+    dx = width / 2
+    dy = height / 2
+    corners = [(-dx, -dy), (dx, -dy), (dx, dy), (-dx, dy)]
+    result = []
+    for px, py in corners:
+        x = cx + px * math.cos(theta) - py * math.sin(theta)
+        y = cy + px * math.sin(theta) + py * math.cos(theta)
+        result.append((x, y))
+    return result
+
+
+def _draw_section_outline(entity, cx: float, cy: float, width: float, height: float,
+                          rotation: float = 0.0, layer: str = 'STEEL_COLUMN', color: int = 3):
+    polygon = _rectangle_polygon(cx, cy, width, height, rotation)
+    for p1, p2 in zip(polygon, polygon[1:] + [polygon[0]]):
+        entity.add_line(p1, p2, dxfattribs={'layer': layer, 'color': color})
+
+
+def _draw_beam_outline(entity, x1: float, y1: float, x2: float, y2: float,
+                       width: float, layer: str = 'STEEL_SECONDARY_BEAM',
+                       color: int = 7, draw_centerline: bool = False):
+    length = math.hypot(x2 - x1, y2 - y1)
+    if length < 1e-6:
+        return
+    ux = (x2 - x1) / length
+    uy = (y2 - y1) / length
+    nx = -uy
+    ny = ux
+    offset = width / 2
+    p1 = (x1 + nx * offset, y1 + ny * offset)
+    p2 = (x2 + nx * offset, y2 + ny * offset)
+    p3 = (x2 - nx * offset, y2 - ny * offset)
+    p4 = (x1 - nx * offset, y1 - ny * offset)
+    for a, b in ((p1, p2), (p2, p3), (p3, p4), (p4, p1)):
+        entity.add_line(a, b, dxfattribs={'layer': layer, 'color': color})
+    if draw_centerline:
+        entity.add_line((x1, y1), (x2, y2), dxfattribs={'layer': layer, 'color': color})
+
+
+def export_steel_frame_plan_to_dxf(
+    etabs,
+    filename,
+    Open_file: bool = False,
+    stories: Optional[Sequence[str]] = None,
+    trim_intersections: bool = True,
+    draw_centerline: bool = False,
+) -> None:
+    ezdxf = _get_ezdxf()
+    doc = create_drawing('R2010')
+    create_layers(doc, {
+        'STEEL_MAIN_BEAM': 8,
+        'STEEL_SECONDARY_BEAM': 7,
+        'STEEL_COLUMN': 3,
+        'STEEL_CONNECTION': 1,
+        'STEEL_LABEL': 3,
+    })
+    msp = doc.modelspace()
+
+    story_levels = etabs.story.storyname_and_levels()
+    story_names = list(stories) if stories is not None else list(story_levels.keys())
+    dx_offset = 0.0
+
+    for story_name in story_names:
+        if story_name not in story_levels:
+            continue
+        story_beams, story_columns = etabs.frame_obj.get_beams_columns_on_stories().get(story_name, ([], []))
+        story_beams = _make_names_list(story_beams)
+        story_columns = _make_names_list(story_columns)
+        if len(story_beams) == 0 and len(story_columns) == 0:
+            continue
+
+        beam_positions = {
+            name: etabs.frame_obj.get_xy_of_frame_points(name)
+            for name in story_beams
+        }
+        if trim_intersections:
+            beam_positions = _trim_beam_endpoints(beam_positions)
+
+        frame_props = etabs.frame_obj.get_section_type_and_geometry(story_beams)
+        column_props = etabs.frame_obj.get_section_type_and_geometry(story_columns)
+        main_beams = set(_classify_main_beams(frame_props))
+
+        for name, coords in beam_positions.items():
+            x1, y1, x2, y2 = coords
+            section_name = etabs.frame_obj.get_section_name(name)
+            props = frame_props.get(name)
+            width, depth = _get_section_plan_size(etabs, section_name, fallback_props=props)
+            angle = math.degrees(math.atan2(y2 - y1, x2 - x1))
+            if name in main_beams:
+                draw_hatched_beam(
+                    msp,
+                    x1 + dx_offset,
+                    y1,
+                    x2 + dx_offset,
+                    y2,
+                    width=width,
+                    spacing=max(0.1, width / 2.0),
+                    layer='STEEL_MAIN_BEAM',
+                )
+            else:
+                _draw_beam_outline(
+                    msp,
+                    x1 + dx_offset,
+                    y1,
+                    x2 + dx_offset,
+                    y2,
+                    width=width,
+                    layer='STEEL_SECONDARY_BEAM',
+                    color=7,
+                    draw_centerline=draw_centerline,
+                )
+
+            label_offset = max(width, depth) / 2.0 + 0.05
+            _section_label(
+                msp,
+                section_name,
+                x1 + dx_offset,
+                y1,
+                x2 + dx_offset,
+                y2,
+                offset=label_offset,
+            )
+
+            start_type, end_type = _connection_type(etabs, name)
+            symbol_offset = max(width, depth) / 2.0 + 0.08
+            start_x, start_y = _connection_symbol_position(
+                x1 + dx_offset,
+                y1,
+                x2 + dx_offset,
+                y2,
+                True,
+                offset=symbol_offset,
+            )
+            end_x, end_y = _connection_symbol_position(
+                x1 + dx_offset,
+                y1,
+                x2 + dx_offset,
+                y2,
+                False,
+                offset=symbol_offset,
+            )
+            if start_type == 'fixed':
+                draw_fixed_symbol(msp, start_x, start_y, angle=angle, size=0.08)
+            elif start_type == 'pinned':
+                draw_pin_symbol(msp, start_x, start_y, size=0.06)
+            if end_type == 'fixed':
+                draw_fixed_symbol(msp, end_x, end_y, angle=angle + 180.0, size=0.08)
+            elif end_type == 'pinned':
+                draw_pin_symbol(msp, end_x, end_y, size=0.06)
+
+        for name in story_columns:
+            x1, y1, x2, y2 = etabs.frame_obj.get_xy_of_frame_points(name)
+            section_name = etabs.frame_obj.get_section_name(name)
+            props = column_props.get(name)
+            width, depth = _get_section_plan_size(etabs, section_name, fallback_props=props)
+            angle = math.degrees(math.atan2(y2 - y1, x2 - x1))
+            cx = (x1 + x2) / 2.0 + dx_offset
+            cy = (y1 + y2) / 2.0
+            _draw_section_outline(
+                msp,
+                cx,
+                cy,
+                width,
+                depth,
+                rotation=angle,
+                layer='STEEL_COLUMN',
+                color=3,
+            )
+            _section_label(
+                msp,
+                section_name,
+                x1 + dx_offset,
+                y1,
+                x2 + dx_offset,
+                y2,
+            )
+
+        xmin, ymin, xmax, ymax = etabs.story.get_story_boundbox(story_name, len_unit='m')
+        story_width = float(xmax) - float(xmin)
+        dx_offset += max(story_width * 1.2, 4.0)
+
+    output_path = Path(filename)
+    doc.saveas(str(output_path))
+    if Open_file:
+        open_file(filename=output_path)
