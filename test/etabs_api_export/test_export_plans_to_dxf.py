@@ -8,7 +8,7 @@ pytest.importorskip("ezdxf")
 etabs_api_path = Path(__file__).parent.parent.parent / 'src'
 sys.path.insert(0, str(etabs_api_path))
 
-from etabs_api.etabs_api_export import export_plans_to_dxf
+from etabs_api.etabs_api_export import export_plans_to_dxf, export_steel_frame_plan_to_dxf
 
 from shayesteh import etabs, open_etabs_file
 from etabs_api.python_functions import get_temp_filepath
@@ -82,3 +82,62 @@ def test_export_to_dxf_slab_rebars_mock(tmp_path):
     )
     assert out.exists()
     assert out.stat().st_size > 0
+
+
+def test_export_steel_frame_plan_to_dxf_mock(tmp_path):
+    pytest.importorskip("ezdxf")
+
+    class _MockStory:
+        def storyname_and_levels(self):
+            return {"S1": 0.0}
+
+        def get_story_boundbox(self, story_name, len_unit='m'):
+            return (0.0, 0.0, 4.0, 3.0)
+
+    class _MockFrameObj:
+        def get_beams_columns_on_stories(self):
+            return {"S1": (["B1", "B2"], [])}
+
+        def get_xy_of_frame_points(self, name):
+            if name == "B1":
+                return (0.0, 0.0, 4.0, 0.0)
+            return (2.0, 3.0, 2.0, 0.0)
+
+        def get_section_type_and_geometry(self, names):
+            return {
+                "B1": {"b": 0.3, "d": 0.5},
+                "B2": {"b": 0.2, "d": 0.25},
+            }
+
+        def get_section_name(self, name):
+            return "W300x50" if name == "B1" else "W200x40"
+
+    class _MockSapFrameObj:
+        def GetReleases(self, name):
+            if name == "B1":
+                return ((False, False, False, False, False, False), (True, True, True, True, True, True))
+            return ((True, True, True, True, True, True), (False, False, False, False, False, False))
+
+    class _MockEtabs:
+        def __init__(self):
+            self.story = _MockStory()
+            self.frame_obj = _MockFrameObj()
+            self.SapModel = type("_Sap", (), {"FrameObj": _MockSapFrameObj()})()
+
+    out = tmp_path / 'steel_frame_plan.dxf'
+    export_steel_frame_plan_to_dxf(
+        etabs=_MockEtabs(),
+        filename=out,
+        Open_file=False,
+        stories=["S1"],
+        trim_intersections=True,
+    )
+    assert out.exists()
+    assert out.stat().st_size > 0
+    import ezdxf
+    doc = ezdxf.readfile(str(out))
+    layer_names = {layer.dxf.name for layer in doc.layers}
+    assert 'STEEL_MAIN_BEAM' in layer_names
+    assert 'STEEL_SECONDARY_BEAM' in layer_names
+    assert 'STEEL_CONNECTION' in layer_names
+    assert 'STEEL_LABEL' in layer_names

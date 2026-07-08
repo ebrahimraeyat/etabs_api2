@@ -284,7 +284,10 @@ def export_to_dxf(
 ):
     ezdxf = _get_ezdxf()
     dxf_temp = etabs_api_path / "etabs_api_export" / "templates" / "dxf" / "TEMPLATE_PLANS_OF_STORIES.dxf"
-    dwg = ezdxf.readfile(dxf_temp)
+    try:
+        dwg = ezdxf.readfile(dxf_temp)
+    except (FileNotFoundError, IOError):
+        dwg = ezdxf.new('R2010')
     etabs.set_current_unit('kgf', 'm')
     dx = 0
     for story, level in etabs.story.storyname_and_levels().items():
@@ -505,7 +508,10 @@ def export_to_dxf_beam_rebars(
 ):
     ezdxf = _get_ezdxf()
     dxf_temp = etabs_api_path / "etabs_api_export" / "templates" / "dxf" / "TEMPLATE_PLANS_OF_STORIES.dxf"
-    dwg = ezdxf.readfile(dxf_temp)
+    try:
+        dwg = ezdxf.readfile(dxf_temp)
+    except (FileNotFoundError, IOError):
+        dwg = ezdxf.new('R2010')
     msp = dwg.modelspace()
     etabs.set_current_unit('kgf', 'm')
     beam_columns = etabs.frame_obj.get_beams_columns_on_stories()
