@@ -1,6 +1,6 @@
 import math
 from pathlib import Path
-from typing import Dict, Iterable, Optional, Sequence, Tuple
+from typing import Any, Dict, Iterable, Optional, Sequence, Tuple
 
 from ..python_functions import open_file
 
@@ -212,6 +212,87 @@ def _get_section_plan_size(etabs, section_name: str, fallback_props: Optional[Di
     return width, depth
 
 
+def _get_column_section_plan_info(
+    etabs,
+    section_name: str,
+    fallback_props: Optional[Dict[str, float]] = None,
+) -> Dict[str, Any]:
+    width = 0.075
+    depth = 0.075
+    web_thickness = 0.0
+    flange_thickness = 0.0
+    bottom_width = 0.0
+    bottom_flange_thickness = 0.0
+    kind = 'rectangle'
+
+    if fallback_props is not None:
+        width = _safe_float(fallback_props.get('b', width), width)
+        depth = _safe_float(fallback_props.get('d', depth), depth)
+        web_thickness = _safe_float(fallback_props.get('t_w', web_thickness), web_thickness)
+        flange_thickness = _safe_float(fallback_props.get('t_f', flange_thickness), flange_thickness)
+        sec_type = str(fallback_props.get('sec_type', '')).upper()
+        if 'RHS' in sec_type or 'BOX' in sec_type:
+            kind = 'tube'
+        elif 'CHS' in sec_type or sec_type.startswith('C'):
+            kind = 'pipe'
+        elif sec_type.startswith('W') or sec_type.startswith('IPE') or sec_type.startswith('I'):
+            kind = 'i'
+        elif 'PFC' in sec_type or 'CHANNEL' in sec_type:
+            kind = 'channel'
+        elif sec_type.startswith('T'):
+            kind = 'tee'
+        elif sec_type.startswith('L'):
+            kind = 'angle'
+
+    if hasattr(etabs, 'prop_frame'):
+        rect = etabs.prop_frame.get_rectangle(section_name)
+        if rect and len(rect) >= 4:
+            depth = _safe_float(rect[2], depth)
+            width = _safe_float(rect[3], width)
+            kind = 'rectangle'
+
+        isec = etabs.prop_frame.get_i_section(section_name)
+        if isec and len(isec) >= 4:
+            depth = _safe_float(isec[0], depth)
+            width = _safe_float(isec[1], width)
+            flange_thickness = _safe_float(isec[2], flange_thickness)
+            web_thickness = _safe_float(isec[3], web_thickness)
+            bottom_width = _safe_float(isec[4], bottom_width) if len(isec) >= 5 else 0.0
+            bottom_flange_thickness = _safe_float(isec[5], bottom_flange_thickness) if len(isec) >= 6 else 0.0
+            kind = 'i'
+
+        tube = etabs.prop_frame.get_tube(section_name)
+        if tube and len(tube) >= 4:
+            depth = _safe_float(tube[0], depth)
+            width = _safe_float(tube[1], width)
+            flange_thickness = _safe_float(tube[2], flange_thickness)
+            web_thickness = _safe_float(tube[3], web_thickness)
+            kind = 'tube'
+
+        pipe = etabs.prop_frame.get_pipe(section_name)
+        if pipe and len(pipe) >= 2:
+            depth = _safe_float(pipe[0], depth)
+            width = depth
+            web_thickness = _safe_float(pipe[1], web_thickness)
+            kind = 'pipe'
+
+        circle = etabs.prop_frame.get_circle(section_name)
+        if circle and len(circle) >= 1:
+            depth = _safe_float(circle[0], depth)
+            width = depth
+            kind = 'circle'
+
+    return {
+        'kind': kind,
+        'width': width,
+        'depth': depth,
+        'web_thickness': web_thickness,
+        'flange_thickness': flange_thickness,
+        'bottom_width': bottom_width or width,
+        'bottom_flange_thickness': bottom_flange_thickness or flange_thickness,
+    }
+
+
 def _section_extent_along_direction(
     width: float,
     depth: float,
@@ -282,11 +363,272 @@ def _rectangle_polygon(cx: float, cy: float, width: float, height: float, angle_
     return result
 
 
+def _transform_section_point(cx: float, cy: float, x: float, y: float, angle_deg: float = 0.0):
+    theta = math.radians(angle_deg)
+    return (
+        cx + x * math.cos(theta) - y * math.sin(theta),
+        cy + x * math.sin(theta) + y * math.cos(theta),
+    )
+
+
+def _draw_polygon_outline(entity, points, layer: str = 'STEEL_COLUMN', color: int = 3):
+    for p1, p2 in zip(points, points[1:] + [points[0]]):
+        entity.add_line(p1, p2, dxfattribs={'layer': layer, 'color': color})
+
+
 def _draw_section_outline(entity, cx: float, cy: float, width: float, height: float,
                           rotation: float = 0.0, layer: str = 'STEEL_COLUMN', color: int = 3):
     polygon = _rectangle_polygon(cx, cy, width, height, rotation)
-    for p1, p2 in zip(polygon, polygon[1:] + [polygon[0]]):
-        entity.add_line(p1, p2, dxfattribs={'layer': layer, 'color': color})
+    _draw_polygon_outline(entity, polygon, layer=layer, color=color)
+
+
+def _draw_i_section_outline(
+    entity,
+    cx: float,
+    cy: float,
+    width: float,
+    depth: float,
+    web_thickness: float,
+    flange_thickness: float,
+    bottom_width: float,
+    bottom_flange_thickness: float,
+    rotation: float = 0.0,
+    layer: str = 'STEEL_COLUMN',
+    color: int = 3,
+):
+    if min(width, depth, web_thickness, flange_thickness, bottom_width, bottom_flange_thickness) <= 0.0:
+        _draw_section_outline(entity, cx, cy, width, depth, rotation=rotation, layer=layer, color=color)
+        return
+
+    top_y = depth / 2.0
+    bottom_y = -depth / 2.0
+    top_flange_bottom = top_y - flange_thickness
+    bottom_flange_top = bottom_y + bottom_flange_thickness
+    half_top = width / 2.0
+    half_bottom = bottom_width / 2.0
+    half_web = web_thickness / 2.0
+    local_points = [
+        (-half_top, top_y),
+        (half_top, top_y),
+        (half_top, top_flange_bottom),
+        (half_web, top_flange_bottom),
+        (half_web, bottom_flange_top),
+        (half_bottom, bottom_flange_top),
+        (half_bottom, bottom_y),
+        (-half_bottom, bottom_y),
+        (-half_bottom, bottom_flange_top),
+        (-half_web, bottom_flange_top),
+        (-half_web, top_flange_bottom),
+        (-half_top, top_flange_bottom),
+    ]
+    points = [_transform_section_point(cx, cy, x, y, rotation) for x, y in local_points]
+    _draw_polygon_outline(entity, points, layer=layer, color=color)
+
+
+def _draw_tube_section_outline(
+    entity,
+    cx: float,
+    cy: float,
+    width: float,
+    depth: float,
+    web_thickness: float,
+    flange_thickness: float,
+    rotation: float = 0.0,
+    layer: str = 'STEEL_COLUMN',
+    color: int = 3,
+):
+    _draw_section_outline(entity, cx, cy, width, depth, rotation=rotation, layer=layer, color=color)
+    inner_width = width - 2.0 * web_thickness
+    inner_depth = depth - 2.0 * flange_thickness
+    if inner_width > 1e-6 and inner_depth > 1e-6:
+        _draw_section_outline(entity, cx, cy, inner_width, inner_depth, rotation=rotation, layer=layer, color=color)
+
+
+def _draw_channel_section_outline(
+    entity,
+    cx: float,
+    cy: float,
+    width: float,
+    depth: float,
+    web_thickness: float,
+    flange_thickness: float,
+    rotation: float = 0.0,
+    layer: str = 'STEEL_COLUMN',
+    color: int = 3,
+):
+    if min(width, depth, web_thickness, flange_thickness) <= 0.0:
+        _draw_section_outline(entity, cx, cy, width, depth, rotation=rotation, layer=layer, color=color)
+        return
+    left = -width / 2.0
+    right = width / 2.0
+    top = depth / 2.0
+    bottom = -depth / 2.0
+    local_points = [
+        (left, top),
+        (right, top),
+        (right, top - flange_thickness),
+        (left + web_thickness, top - flange_thickness),
+        (left + web_thickness, bottom + flange_thickness),
+        (right, bottom + flange_thickness),
+        (right, bottom),
+        (left, bottom),
+    ]
+    points = [_transform_section_point(cx, cy, x, y, rotation) for x, y in local_points]
+    _draw_polygon_outline(entity, points, layer=layer, color=color)
+
+
+def _draw_tee_section_outline(
+    entity,
+    cx: float,
+    cy: float,
+    width: float,
+    depth: float,
+    web_thickness: float,
+    flange_thickness: float,
+    rotation: float = 0.0,
+    layer: str = 'STEEL_COLUMN',
+    color: int = 3,
+):
+    if min(width, depth, web_thickness, flange_thickness) <= 0.0:
+        _draw_section_outline(entity, cx, cy, width, depth, rotation=rotation, layer=layer, color=color)
+        return
+    top = depth / 2.0
+    bottom = -depth / 2.0
+    half_width = width / 2.0
+    half_web = web_thickness / 2.0
+    local_points = [
+        (-half_width, top),
+        (half_width, top),
+        (half_width, top - flange_thickness),
+        (half_web, top - flange_thickness),
+        (half_web, bottom),
+        (-half_web, bottom),
+        (-half_web, top - flange_thickness),
+        (-half_width, top - flange_thickness),
+    ]
+    points = [_transform_section_point(cx, cy, x, y, rotation) for x, y in local_points]
+    _draw_polygon_outline(entity, points, layer=layer, color=color)
+
+
+def _draw_angle_section_outline(
+    entity,
+    cx: float,
+    cy: float,
+    width: float,
+    depth: float,
+    web_thickness: float,
+    flange_thickness: float,
+    rotation: float = 0.0,
+    layer: str = 'STEEL_COLUMN',
+    color: int = 3,
+):
+    if min(width, depth, web_thickness, flange_thickness) <= 0.0:
+        _draw_section_outline(entity, cx, cy, width, depth, rotation=rotation, layer=layer, color=color)
+        return
+    left = -width / 2.0
+    right = width / 2.0
+    top = depth / 2.0
+    bottom = -depth / 2.0
+    local_points = [
+        (left, top),
+        (left + web_thickness, top),
+        (left + web_thickness, bottom + flange_thickness),
+        (right, bottom + flange_thickness),
+        (right, bottom),
+        (left, bottom),
+    ]
+    points = [_transform_section_point(cx, cy, x, y, rotation) for x, y in local_points]
+    _draw_polygon_outline(entity, points, layer=layer, color=color)
+
+
+def _draw_column_section(
+    entity,
+    cx: float,
+    cy: float,
+    section_info: Dict[str, Any],
+    rotation: float = 0.0,
+    layer: str = 'STEEL_COLUMN',
+    color: int = 3,
+):
+    kind = section_info['kind']
+    width = section_info['width']
+    depth = section_info['depth']
+    if kind == 'i':
+        _draw_i_section_outline(
+            entity,
+            cx,
+            cy,
+            width,
+            depth,
+            section_info['web_thickness'],
+            section_info['flange_thickness'],
+            section_info['bottom_width'],
+            section_info['bottom_flange_thickness'],
+            rotation=rotation,
+            layer=layer,
+            color=color,
+        )
+    elif kind == 'tube':
+        _draw_tube_section_outline(
+            entity,
+            cx,
+            cy,
+            width,
+            depth,
+            section_info['web_thickness'],
+            section_info['flange_thickness'],
+            rotation=rotation,
+            layer=layer,
+            color=color,
+        )
+    elif kind == 'pipe':
+        entity.add_circle((cx, cy), radius=depth / 2.0, dxfattribs={'layer': layer, 'color': color})
+        inner_radius = depth / 2.0 - section_info['web_thickness']
+        if inner_radius > 1e-6:
+            entity.add_circle((cx, cy), radius=inner_radius, dxfattribs={'layer': layer, 'color': color})
+    elif kind == 'circle':
+        entity.add_circle((cx, cy), radius=depth / 2.0, dxfattribs={'layer': layer, 'color': color})
+    elif kind == 'channel':
+        _draw_channel_section_outline(
+            entity,
+            cx,
+            cy,
+            width,
+            depth,
+            section_info['web_thickness'],
+            section_info['flange_thickness'],
+            rotation=rotation,
+            layer=layer,
+            color=color,
+        )
+    elif kind == 'tee':
+        _draw_tee_section_outline(
+            entity,
+            cx,
+            cy,
+            width,
+            depth,
+            section_info['web_thickness'],
+            section_info['flange_thickness'],
+            rotation=rotation,
+            layer=layer,
+            color=color,
+        )
+    elif kind == 'angle':
+        _draw_angle_section_outline(
+            entity,
+            cx,
+            cy,
+            width,
+            depth,
+            section_info['web_thickness'],
+            section_info['flange_thickness'],
+            rotation=rotation,
+            layer=layer,
+            color=color,
+        )
+    else:
+        _draw_section_outline(entity, cx, cy, width, depth, rotation=rotation, layer=layer, color=color)
 
 
 def _draw_beam_outline(entity, x1: float, y1: float, x2: float, y2: float,
@@ -440,16 +782,15 @@ def export_steel_frame_plan_to_dxf(
             x1, y1, x2, y2 = etabs.frame_obj.get_xy_of_frame_points(name)
             section_name = etabs.frame_obj.get_section_name(name)
             props = column_props.get(name)
-            width, depth = _get_section_plan_size(etabs, section_name, fallback_props=props)
+            section_info = _get_column_section_plan_info(etabs, section_name, fallback_props=props)
             angle = math.degrees(math.atan2(y2 - y1, x2 - x1))
             cx = (x1 + x2) / 2.0 + dx_offset
             cy = (y1 + y2) / 2.0
-            _draw_section_outline(
+            _draw_column_section(
                 msp,
                 cx,
                 cy,
-                width,
-                depth,
+                section_info,
                 rotation=angle,
                 layer='STEEL_COLUMN',
                 color=3,

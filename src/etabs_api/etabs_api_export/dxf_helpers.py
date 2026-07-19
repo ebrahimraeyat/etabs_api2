@@ -56,9 +56,8 @@ def _create_pin_block(doc, radius: float = 0.12, color: int = 1):
          radius * math.sin(2.0 * math.pi * i / segments))
         for i in range(segments)
     ]
-    hatch = block.add_hatch(dxfattribs={'color': color})
-    hatch.set_pattern_fill('SOLID', color=color)
-    hatch.paths.add_polyline_path(points, is_closed=True)
+    for p1, p2 in zip(points, points[1:] + [points[0]]):
+        block.add_solid([(0.0, 0.0), p1, p2], dxfattribs={'color': color})
     return block_name
 
 
