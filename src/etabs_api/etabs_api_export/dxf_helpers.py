@@ -44,15 +44,8 @@ def _create_pin_block(doc, radius: float = 0.12, color: int = 1):
     if block_name in doc.blocks:
         return block_name
     block = doc.blocks.new(name=block_name)
-    segments = 32
-    points = [
-        (radius * math.cos(2.0 * math.pi * i / segments),
-         radius * math.sin(2.0 * math.pi * i / segments))
-        for i in range(segments)
-    ]
-    hatch = block.add_hatch(dxfattribs={'color': color})
-    hatch.set_pattern_fill('SOLID', color=color)
-    hatch.paths.add_polyline_path(points, is_closed=True)
+    block.add_circle((0.0, 0.0), radius=radius, dxfattribs={'color': color})
+    block.add_circle((0.0, 0.0), radius=radius * 0.5, dxfattribs={'color': color})
     return block_name
 
 
@@ -62,15 +55,14 @@ def draw_pin_symbol(entity, x: float, y: float, size: float = 0.12, layer: str =
     entity.add_blockref(block_name, (x, y), dxfattribs={'layer': layer, 'color': 1})
 
 
-def _create_fixed_symbol_block(doc, base: float = 0.3, side: float = 0.2, color: int = 1):
-    block_name = f'STEEL_FIXED_SYMBOL_{base:.3f}_{side:.3f}'
+def _create_fixed_symbol_block(doc, size: float = 0.08, color: int = 1):
+    block_name = f'STEEL_FIXED_SYMBOL_{size:.3f}'
     if block_name in doc.blocks:
         return block_name
-    height = math.sqrt(max(side * side - (base / 2.0) ** 2, 0.0))
     block = doc.blocks.new(name=block_name)
     p1 = (0.0, 0.0)
-    p2 = (-base / 2.0, height)
-    p3 = (-base / 2.0, -height)
+    p2 = (-size * 0.8, size * 0.4)
+    p3 = (-size * 0.8, -size * 0.4)
     block.add_solid([p1, p2, p3], dxfattribs={'color': color})
     return block_name
 
@@ -78,7 +70,7 @@ def _create_fixed_symbol_block(doc, base: float = 0.3, side: float = 0.2, color:
 def draw_fixed_symbol(entity, x: float, y: float, angle: float = 0.0, size: float = 1.0,
                       layer: str = 'STEEL_CONNECTION'):
     doc = entity.doc
-    block_name = _create_fixed_symbol_block(doc, base=0.3 * size, side=0.2 * size, color=1)
+    block_name = _create_fixed_symbol_block(doc, size=size, color=1)
     entity.add_blockref(block_name, (x, y), dxfattribs={'rotation': angle, 'layer': layer, 'color': 1})
 
 
