@@ -105,6 +105,81 @@ class ShearWall:
         df['DesignCheck'] = type_
         return self.etabs.database.write(table_key, df.astype(str))
 
+    def assign_uniform_reinforcing(
+            self,
+            piers: Union[str, Iterable[str], None] = None,
+            stories: Union[str, Iterable[str], None] = None,
+            material: Union[str, None] = None,
+            distributed_bar_size: Union[str, int] = '16d',
+            spacing: Union[str, int, float] = 250,
+            clear_cover: Union[str, int, float] = 25,
+            end_bar_size: Union[str, int, None] = None,
+            design_check: str = 'Check',
+            table_key: Union[str, None] = None,
+            ):
+        """
+        Assign uniform reinforcing data to shear wall pier overwrite rows.
+        """
+        if design_check not in ('Check', 'Design', 'Program Determined'):
+            raise ValueError("design_check must be 'Check', 'Design', or 'Program Determined'.")
+        self.etabs.unlock_model()
+        if table_key is None:
+            table_key = self.etabs.database.table_name_that_containe_texts(
+                ('Shear Wall Pier Design Overwrites', 'ACI', '318')
+            )
+        if table_key is None:
+            return None
+        df = self.etabs.database.read(table_key, to_dataframe=True)
+        if df is None:
+            return None
+        required_columns = {'Pier', 'Story', 'EndBar', 'EdgeBar', 'EdgeBarSpc', 'ClearCover', 'DesignCheck'}
+        missing_columns = required_columns - set(df.columns)
+        if missing_columns:
+            raise ValueError(f"'{table_key}' is missing columns: {sorted(missing_columns)}")
+
+        pier_names = self._as_tuple(piers)
+        story_names = self._as_tuple(stories)
+        mask = pandas.Series(True, index=df.index)
+        if pier_names is not None:
+            mask &= df['Pier'].isin(pier_names)
+        if story_names is not None:
+            mask &= df['Story'].isin(story_names)
+        if not mask.any():
+            return None
+
+        distributed_bar_size = self._format_bar_size(distributed_bar_size)
+        if end_bar_size is None:
+            end_bar_size = distributed_bar_size
+        else:
+            end_bar_size = self._format_bar_size(end_bar_size)
+        df.loc[mask, 'EndBar'] = end_bar_size
+        df.loc[mask, 'EdgeBar'] = distributed_bar_size
+        df.loc[mask, 'EdgeBarSpc'] = str(spacing)
+        df.loc[mask, 'ClearCover'] = str(clear_cover)
+        df.loc[mask, 'DesignCheck'] = design_check
+
+        if material is not None:
+            for column in ('Material', 'PierMat'):
+                if column in df.columns:
+                    df.loc[mask, column] = material
+                    break
+        return self.etabs.database.write(table_key, df.astype(str))
+
+    @staticmethod
+    def _as_tuple(value):
+        if value is None:
+            return None
+        if isinstance(value, str):
+            return (value,)
+        return tuple(value)
+
+    @staticmethod
+    def _format_bar_size(bar_size: Union[str, int]) -> str:
+        bar_size = str(bar_size)
+        if bar_size.endswith('d'):
+            return bar_size
+        return f'{bar_size}d'
+
     def get_wall_ratios(self) -> pandas.DataFrame:
         self.start_design()
         texts = ["Shear Wall Pier Design Summary", "ACI", "318"]
