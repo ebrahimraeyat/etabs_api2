@@ -39,23 +39,47 @@ def draw_text(entity, text: str, insert: Tuple[float, float], rotation: float = 
     return text_entity
 
 
-def draw_pin_symbol(entity, x: float, y: float, size: float = 0.08, layer: str = 'STEEL_CONNECTION'):
-    entity.add_circle((x, y), radius=size, dxfattribs={'layer': layer, 'color': 1})
-    entity.add_circle((x, y), radius=size * 0.5, dxfattribs={'layer': layer, 'color': 1})
+def _create_pin_block(doc, radius: float = 0.12, color: int = 1):
+    block_name = f'STEEL_PIN_SYMBOL_{radius:.3f}'
+    if block_name in doc.blocks:
+        return block_name
+    block = doc.blocks.new(name=block_name)
+    segments = 32
+    points = [
+        (radius * math.cos(2.0 * math.pi * i / segments),
+         radius * math.sin(2.0 * math.pi * i / segments))
+        for i in range(segments)
+    ]
+    hatch = block.add_hatch(dxfattribs={'color': color})
+    hatch.set_pattern_fill('SOLID', color=color)
+    hatch.paths.add_polyline_path(points, is_closed=True)
+    return block_name
 
 
-def draw_fixed_symbol(entity, x: float, y: float, angle: float = 0.0, size: float = 0.08,
+def draw_pin_symbol(entity, x: float, y: float, size: float = 0.12, layer: str = 'STEEL_CONNECTION'):
+    doc = entity.doc
+    block_name = _create_pin_block(doc, radius=size, color=1)
+    entity.add_blockref(block_name, (x, y), dxfattribs={'layer': layer, 'color': 1})
+
+
+def _create_fixed_symbol_block(doc, base: float = 0.3, side: float = 0.2, color: int = 1):
+    block_name = f'STEEL_FIXED_SYMBOL_{base:.3f}_{side:.3f}'
+    if block_name in doc.blocks:
+        return block_name
+    height = math.sqrt(max(side * side - (base / 2.0) ** 2, 0.0))
+    block = doc.blocks.new(name=block_name)
+    p1 = (0.0, 0.0)
+    p2 = (-base / 2.0, height)
+    p3 = (-base / 2.0, -height)
+    block.add_solid([p1, p2, p3], dxfattribs={'color': color})
+    return block_name
+
+
+def draw_fixed_symbol(entity, x: float, y: float, angle: float = 0.0, size: float = 1.0,
                       layer: str = 'STEEL_CONNECTION'):
-    ux = math.cos(math.radians(angle))
-    uy = math.sin(math.radians(angle))
-    px = -ux * size * 0.8
-    py = -uy * size * 0.8
-    perp_x = -uy
-    perp_y = ux
-    p1 = (x, y)
-    p2 = (x + px + perp_x * size * 0.4, y + py + perp_y * size * 0.4)
-    p3 = (x + px - perp_x * size * 0.4, y + py - perp_y * size * 0.4)
-    entity.add_solid([p1, p2, p3], dxfattribs={'layer': layer, 'color': 1})
+    doc = entity.doc
+    block_name = _create_fixed_symbol_block(doc, base=0.3 * size, side=0.2 * size, color=1)
+    entity.add_blockref(block_name, (x, y), dxfattribs={'rotation': angle, 'layer': layer, 'color': 1})
 
 
 def rectangle_polygon(cx: float, cy: float, width: float, height: float, angle_deg: float = 0.0):
@@ -73,7 +97,10 @@ def rectangle_polygon(cx: float, cy: float, width: float, height: float, angle_d
 
 def draw_hatched_beam(entity, x1: float, y1: float, x2: float, y2: float,
                       width: float = 0.15, spacing: float = 0.2,
-                      layer: str = 'STEEL_MAIN_BEAM'):
+                      layer: str = 'STEEL_MAIN_BEAM',
+                      color: int = 3,
+                      angle: float = 0.0,
+                      ):
     length = math.hypot(x2 - x1, y2 - y1)
     if length < 1e-6:
         return
@@ -87,8 +114,8 @@ def draw_hatched_beam(entity, x1: float, y1: float, x2: float, y2: float,
     p3 = (x2 - nx * offset, y2 - ny * offset)
     p4 = (x1 - nx * offset, y1 - ny * offset)
     for a, b in ((p1, p2), (p2, p3), (p3, p4), (p4, p1)):
-        entity.add_line(a, b, dxfattribs={'layer': layer, 'color': 8})
+        entity.add_line(a, b, dxfattribs={'layer': layer, 'color': color})
 
-    hatch = entity.add_hatch(dxfattribs={'layer': layer, 'color': 2})
-    hatch.set_pattern_fill('ANSI31', color=2, angle=45.0, scale=max(0.1, spacing), double=0, style=1, pattern_type=1)
+    hatch = entity.add_hatch(dxfattribs={'layer': layer, 'color': color})
+    hatch.set_pattern_fill('ANSI31', color=color, angle=angle, scale=max(0.1, spacing), double=0, style=1, pattern_type=1)
     hatch.paths.add_polyline_path([p1, p2, p3, p4], is_closed=True)

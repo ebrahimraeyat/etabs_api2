@@ -3,9 +3,11 @@ from pathlib import Path
 from typing import Dict, Iterable, Optional, Sequence, Tuple
 
 from ..python_functions import open_file
+
 from .dxf_helpers import (
     create_drawing,
     create_layers,
+    draw_text,
     draw_fixed_symbol,
     draw_hatched_beam,
     draw_line,
@@ -81,7 +83,7 @@ def _normalize_angle(angle: float) -> float:
 
 
 def _section_label(entity, text: str, x1: float, y1: float, x2: float, y2: float,
-                   offset: float = 0.0) -> None:
+                   offset: float = 0.0, text_height: float = 0.12) -> None:
     if not text:
         return
     mx = (x1 + x2) / 2.0
@@ -96,10 +98,7 @@ def _section_label(entity, text: str, x1: float, y1: float, x2: float, y2: float
         ny = ux
         mx += nx * offset
         my += ny * offset
-    text_entity = entity.add_text(text, dxfattribs={'layer': 'STEEL_LABEL', 'color': 3})
-    text_entity.dxf.height = 0.12
-    text_entity.dxf.rotation = angle
-    text_entity.set_placement((mx, my))
+    draw_text(entity, text, (mx, my), rotation=angle, height=text_height, layer='STEEL_LABEL')
 
 
 def _connection_symbol_position(
@@ -257,6 +256,9 @@ def export_steel_frame_plan_to_dxf(
     stories: Optional[Sequence[str]] = None,
     trim_intersections: bool = True,
     draw_centerline: bool = False,
+    text_height: float = 0.12,
+    symbol_size: float = 0.06,
+    fixed_symbol_size: float = 0.08,
 ) -> None:
     ezdxf = _get_ezdxf()
     doc = create_drawing('R2010')
@@ -332,6 +334,7 @@ def export_steel_frame_plan_to_dxf(
                 x2 + dx_offset,
                 y2,
                 offset=label_offset,
+                text_height=text_height,
             )
 
             start_type, end_type = _connection_type(etabs, name)
@@ -353,13 +356,13 @@ def export_steel_frame_plan_to_dxf(
                 offset=symbol_offset,
             )
             if start_type == 'fixed':
-                draw_fixed_symbol(msp, start_x, start_y, angle=angle, size=0.08)
+                draw_fixed_symbol(msp, start_x, start_y, angle=angle, size=fixed_symbol_size)
             elif start_type == 'pinned':
-                draw_pin_symbol(msp, start_x, start_y, size=0.06)
+                draw_pin_symbol(msp, start_x, start_y, size=symbol_size)
             if end_type == 'fixed':
-                draw_fixed_symbol(msp, end_x, end_y, angle=angle + 180.0, size=0.08)
+                draw_fixed_symbol(msp, end_x, end_y, angle=angle + 180.0, size=fixed_symbol_size)
             elif end_type == 'pinned':
-                draw_pin_symbol(msp, end_x, end_y, size=0.06)
+                draw_pin_symbol(msp, end_x, end_y, size=symbol_size)
 
         for name in story_columns:
             x1, y1, x2, y2 = etabs.frame_obj.get_xy_of_frame_points(name)
@@ -386,6 +389,7 @@ def export_steel_frame_plan_to_dxf(
                 y1,
                 x2 + dx_offset,
                 y2,
+                text_height=text_height,
             )
 
         xmin, ymin, xmax, ymax = etabs.story.get_story_boundbox(story_name, len_unit='m')
