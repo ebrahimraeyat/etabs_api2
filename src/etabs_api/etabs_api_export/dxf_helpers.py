@@ -31,11 +31,16 @@ def draw_line(entity, start: Tuple[float, float], end: Tuple[float, float], laye
 
 
 def draw_text(entity, text: str, insert: Tuple[float, float], rotation: float = 0.0,
-              height: float = 0.2, layer: str = 'STEEL_LABEL'):  # type: ignore
+              height: float = 0.2, layer: str = 'STEEL_LABEL',
+              centered: bool = False):  # type: ignore
     text_entity = entity.add_text(text, dxfattribs={'layer': layer, 'color': 3})
     text_entity.dxf.height = height
     text_entity.dxf.rotation = rotation
-    text_entity.set_placement(insert)
+    if centered:
+        ezdxf = _get_ezdxf()
+        text_entity.set_placement(insert, align=ezdxf.enums.TextEntityAlignment.MIDDLE_CENTER)
+    else:
+        text_entity.set_placement(insert)
     return text_entity
 
 
@@ -45,7 +50,15 @@ def _create_pin_block(doc, radius: float = 0.12, color: int = 1):
         return block_name
     block = doc.blocks.new(name=block_name)
     block.add_circle((0.0, 0.0), radius=radius, dxfattribs={'color': color})
-    block.add_circle((0.0, 0.0), radius=radius * 0.5, dxfattribs={'color': color})
+    segments = 32
+    points = [
+        (radius * math.cos(2.0 * math.pi * i / segments),
+         radius * math.sin(2.0 * math.pi * i / segments))
+        for i in range(segments)
+    ]
+    hatch = block.add_hatch(dxfattribs={'color': color})
+    hatch.set_pattern_fill('SOLID', color=color)
+    hatch.paths.add_polyline_path(points, is_closed=True)
     return block_name
 
 
@@ -61,8 +74,8 @@ def _create_fixed_symbol_block(doc, size: float = 0.08, color: int = 1):
         return block_name
     block = doc.blocks.new(name=block_name)
     p1 = (0.0, 0.0)
-    p2 = (-size * 0.8, size * 0.4)
-    p3 = (-size * 0.8, -size * 0.4)
+    p2 = (-size * 1.35, size * 0.6)
+    p3 = (-size * 1.35, -size * 0.6)
     block.add_solid([p1, p2, p3], dxfattribs={'color': color})
     return block_name
 
@@ -92,6 +105,7 @@ def draw_hatched_beam(entity, x1: float, y1: float, x2: float, y2: float,
                       layer: str = 'STEEL_MAIN_BEAM',
                       color: int = 3,
                       angle: float = 0.0,
+                      hatch_color: int = 2,
                       ):
     length = math.hypot(x2 - x1, y2 - y1)
     if length < 1e-6:
@@ -108,6 +122,6 @@ def draw_hatched_beam(entity, x1: float, y1: float, x2: float, y2: float,
     for a, b in ((p1, p2), (p2, p3), (p3, p4), (p4, p1)):
         entity.add_line(a, b, dxfattribs={'layer': layer, 'color': color})
 
-    hatch = entity.add_hatch(dxfattribs={'layer': layer, 'color': color})
-    hatch.set_pattern_fill('ANSI31', color=color, angle=angle, scale=max(0.1, spacing), double=0, style=1, pattern_type=1)
+    hatch = entity.add_hatch(dxfattribs={'layer': layer, 'color': hatch_color})
+    hatch.set_pattern_fill('ANSI31', color=hatch_color, angle=angle, scale=max(0.1, spacing), double=0, style=1, pattern_type=1)
     hatch.paths.add_polyline_path([p1, p2, p3, p4], is_closed=True)

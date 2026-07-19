@@ -102,7 +102,7 @@ def _section_label(entity, text: str, x1: float, y1: float, x2: float, y2: float
         ny = ux
         mx += nx * offset
         my += ny * offset
-    draw_text(entity, text, (mx, my), rotation=angle, height=text_height, layer='STEEL_LABEL')
+    draw_text(entity, text, (mx, my), rotation=angle, height=text_height, layer='STEEL_LABEL', centered=True)
 
 
 def _connection_symbol_position(
@@ -233,6 +233,7 @@ def _column_beam_trim_sizes(
     story_columns: Sequence[str],
     column_props: Dict[str, Dict[str, float]],
     beam_positions: Dict[str, Tuple[float, float, float, float]],
+    clearance: float = 0.03,
     tolerance: float = 1e-6,
 ) -> Dict[Tuple[str, bool], float]:
     columns_by_point = {}
@@ -262,7 +263,7 @@ def _column_beam_trim_sizes(
             if not columns:
                 continue
             trim_sizes[(name, at_start)] = max(
-                _section_extent_along_direction(width, depth, angle, ux, uy)
+                _section_extent_along_direction(width, depth, angle, ux, uy) + clearance
                 for width, depth, angle in columns
             )
     return trim_sizes
@@ -318,7 +319,9 @@ def export_steel_frame_plan_to_dxf(
     draw_centerline: bool = False,
     text_height: float = 0.12,
     symbol_size: float = 0.06,
-    fixed_symbol_size: float = 0.08,
+    fixed_symbol_size: float = 0.1,
+    column_gap: float = 0.03,
+    draw_column_labels: bool = False,
 ) -> None:
     ezdxf = _get_ezdxf()
     doc = create_drawing('R2010')
@@ -358,6 +361,7 @@ def export_steel_frame_plan_to_dxf(
                     story_columns,
                     column_props,
                     beam_positions,
+                    clearance=column_gap,
                 ),
             )
         main_beams = set(_classify_main_beams(frame_props))
@@ -378,6 +382,7 @@ def export_steel_frame_plan_to_dxf(
                     width=width,
                     spacing=max(0.1, width / 2.0),
                     layer='STEEL_MAIN_BEAM',
+                    hatch_color=2,
                 )
             else:
                 _draw_beam_outline(
@@ -449,15 +454,16 @@ def export_steel_frame_plan_to_dxf(
                 layer='STEEL_COLUMN',
                 color=3,
             )
-            _section_label(
-                msp,
-                section_name,
-                x1 + dx_offset,
-                y1,
-                x2 + dx_offset,
-                y2,
-                text_height=text_height,
-            )
+            if draw_column_labels:
+                _section_label(
+                    msp,
+                    section_name,
+                    x1 + dx_offset,
+                    y1,
+                    x2 + dx_offset,
+                    y2,
+                    text_height=text_height,
+                )
 
         xmin, ymin, xmax, ymax = etabs.story.get_story_boundbox(story_name, len_unit='m')
         story_width = float(xmax) - float(xmin)
