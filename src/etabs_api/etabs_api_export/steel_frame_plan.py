@@ -57,6 +57,7 @@ def _trim_beam_endpoints(
     beam_positions: Dict[str, Tuple[float, float, float, float]],
     trim_size: float = 0.05,
     tolerance: float = 1e-6,
+    endpoint_trim_sizes: Optional[Dict[Tuple[str, bool], float]] = None,
 ) -> Dict[str, Tuple[float, float, float, float]]:
     endpoint_map: Dict[Tuple[float, float], int] = {}
     for coords in beam_positions.values():
@@ -72,6 +73,9 @@ def _trim_beam_endpoints(
         p2 = _round_point((x2, y2), tolerance)
         offset_start = trim_size if endpoint_map.get(p1, 0) > 1 else 0.0
         offset_end = trim_size if endpoint_map.get(p2, 0) > 1 else 0.0
+        if endpoint_trim_sizes:
+            offset_start = max(offset_start, endpoint_trim_sizes.get((name, True), 0.0))
+            offset_end = max(offset_end, endpoint_trim_sizes.get((name, False), 0.0))
         trimmed[name] = _shorten_line_segment(x1, y1, x2, y2, offset_start, offset_end)
     return trimmed
 
@@ -208,6 +212,62 @@ def _get_section_plan_size(etabs, section_name: str, fallback_props: Optional[Di
     return width, depth
 
 
+def _section_extent_along_direction(
+    width: float,
+    depth: float,
+    rotation: float,
+    ux: float,
+    uy: float,
+) -> float:
+    theta = math.radians(rotation)
+    local_x = (math.cos(theta), math.sin(theta))
+    local_y = (-math.sin(theta), math.cos(theta))
+    return (
+        abs(ux * local_x[0] + uy * local_x[1]) * width / 2.0
+        + abs(ux * local_y[0] + uy * local_y[1]) * depth / 2.0
+    )
+
+
+def _column_beam_trim_sizes(
+    etabs,
+    story_columns: Sequence[str],
+    column_props: Dict[str, Dict[str, float]],
+    beam_positions: Dict[str, Tuple[float, float, float, float]],
+    tolerance: float = 1e-6,
+) -> Dict[Tuple[str, bool], float]:
+    columns_by_point = {}
+    for name in story_columns:
+        x1, y1, x2, y2 = etabs.frame_obj.get_xy_of_frame_points(name)
+        section_name = etabs.frame_obj.get_section_name(name)
+        width, depth = _get_section_plan_size(etabs, section_name, fallback_props=column_props.get(name))
+        angle = math.degrees(math.atan2(y2 - y1, x2 - x1))
+        cx = (x1 + x2) / 2.0
+        cy = (y1 + y2) / 2.0
+        point = _round_point((cx, cy), tolerance)
+        columns_by_point.setdefault(point, []).append((width, depth, angle))
+
+    trim_sizes: Dict[Tuple[str, bool], float] = {}
+    for name, coords in beam_positions.items():
+        x1, y1, x2, y2 = coords
+        length = math.hypot(x2 - x1, y2 - y1)
+        if length <= 1e-12:
+            continue
+        ux = (x2 - x1) / length
+        uy = (y2 - y1) / length
+        for at_start, point in (
+            (True, _round_point((x1, y1), tolerance)),
+            (False, _round_point((x2, y2), tolerance)),
+        ):
+            columns = columns_by_point.get(point)
+            if not columns:
+                continue
+            trim_sizes[(name, at_start)] = max(
+                _section_extent_along_direction(width, depth, angle, ux, uy)
+                for width, depth, angle in columns
+            )
+    return trim_sizes
+
+
 def _rectangle_polygon(cx: float, cy: float, width: float, height: float, angle_deg: float = 0.0):
     theta = math.radians(angle_deg)
     dx = width / 2
@@ -288,11 +348,18 @@ def export_steel_frame_plan_to_dxf(
             name: etabs.frame_obj.get_xy_of_frame_points(name)
             for name in story_beams
         }
-        if trim_intersections:
-            beam_positions = _trim_beam_endpoints(beam_positions)
-
         frame_props = etabs.frame_obj.get_section_type_and_geometry(story_beams)
         column_props = etabs.frame_obj.get_section_type_and_geometry(story_columns)
+        if trim_intersections:
+            beam_positions = _trim_beam_endpoints(
+                beam_positions,
+                endpoint_trim_sizes=_column_beam_trim_sizes(
+                    etabs,
+                    story_columns,
+                    column_props,
+                    beam_positions,
+                ),
+            )
         main_beams = set(_classify_main_beams(frame_props))
 
         for name, coords in beam_positions.items():
