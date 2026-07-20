@@ -720,6 +720,7 @@ def export_steel_frame_plan_to_dxf(
     draw_column_labels: bool = False,
     template: Optional[Union[str, Path]] = None,
 ) -> None:
+    etabs.set_current_unit('kgf', 'm')
     ezdxf = _get_ezdxf()
     template_path = Path(template) if template is not None else DEFAULT_STEEL_FRAME_TEMPLATE
     doc = create_drawing('R2010', template=template_path if template_path.exists() else None)
