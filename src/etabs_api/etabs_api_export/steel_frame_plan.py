@@ -244,19 +244,19 @@ def _get_column_section_plan_info(
         sec_type_oapi = etabs.prop_frame.get_type_oapi(section_name)
 
         # 1: I-section (wide flange)
-        if sec_type_oapi == 1:
+        if sec_type_oapi == 1 or kind == 'i':
             isec = etabs.prop_frame.get_i_section(section_name)
             if isec and len(isec) >= 4:
                 depth = _safe_float(isec[0], depth)
                 width = _safe_float(isec[1], width)
                 flange_thickness = _safe_float(isec[2], flange_thickness)
                 web_thickness = _safe_float(isec[3], web_thickness)
-                bottom_width = _safe_float(isec[4], width) if len(isec) >= 5 else width
-                bottom_flange_thickness = _safe_float(isec[5], flange_thickness) if len(isec) >= 6 else flange_thickness
+                bottom_width = _safe_float(isec[4], 0.0) if len(isec) >= 5 else 0.0
+                bottom_flange_thickness = _safe_float(isec[5], 0.0) if len(isec) >= 6 else 0.0
                 kind = 'i'
 
         # 6: Box (Tube/HSS)
-        elif sec_type_oapi == 6:
+        elif sec_type_oapi == 6 or kind == 'tube':
             tube = etabs.prop_frame.get_tube(section_name)
             if tube and len(tube) >= 4:
                 depth = _safe_float(tube[0], depth)
@@ -265,14 +265,23 @@ def _get_column_section_plan_info(
                 web_thickness = _safe_float(tube[3], web_thickness)
                 kind = 'tube'
 
+    # For symmetric I-sections ETABS may return 0 for bottom flange dimensions,
+    # meaning "same as top". Fill in the missing values here so the drawing
+    # functions do not fall back to a plain rectangle.
+    if kind == 'i':
+        if bottom_width <= 0.0:
+            bottom_width = width
+        if bottom_flange_thickness <= 0.0:
+            bottom_flange_thickness = flange_thickness
+
     return {
         'kind': kind,
         'width': width,
         'depth': depth,
         'web_thickness': web_thickness,
         'flange_thickness': flange_thickness,
-        'bottom_width': bottom_width or width,
-        'bottom_flange_thickness': bottom_flange_thickness or flange_thickness,
+        'bottom_width': bottom_width,
+        'bottom_flange_thickness': bottom_flange_thickness,
     }
 
 
@@ -379,9 +388,16 @@ def _draw_i_section_outline(
     layer: str = 'STEEL_COLUMN',
     color: int = 3,
 ):
-    if min(width, depth, web_thickness, flange_thickness, bottom_width, bottom_flange_thickness) <= 0.0:
+    # Zero bottom dimensions mean "same as top" (symmetric section).  Resolve
+    # them before the validity check so we don't accidentally draw a rectangle.
+    effective_bottom_width = bottom_width if bottom_width > 0.0 else width
+    effective_bottom_flange_thickness = bottom_flange_thickness if bottom_flange_thickness > 0.0 else flange_thickness
+    if min(width, depth, web_thickness, flange_thickness,
+           effective_bottom_width, effective_bottom_flange_thickness) <= 0.0:
         _draw_section_outline(entity, cx, cy, width, depth, rotation=rotation, layer=layer, color=color)
         return
+    bottom_width = effective_bottom_width
+    bottom_flange_thickness = effective_bottom_flange_thickness
 
     top_y = depth / 2.0
     bottom_y = -depth / 2.0
@@ -420,6 +436,9 @@ def _draw_tube_section_outline(
     layer: str = 'STEEL_COLUMN',
     color: int = 3,
 ):
+    if min(width, depth, web_thickness, flange_thickness) <= 0.0:
+        _draw_section_outline(entity, cx, cy, width, depth, rotation=rotation, layer=layer, color=color)
+        return
     _draw_section_outline(entity, cx, cy, width, depth, rotation=rotation, layer=layer, color=color)
     inner_width = width - 2.0 * web_thickness
     inner_depth = depth - 2.0 * flange_thickness
