@@ -237,54 +237,33 @@ def _get_column_section_plan_info(
         sec_type = str(fallback_props.get('sec_type', '')).upper()
         if 'RHS' in sec_type or 'BOX' in sec_type:
             kind = 'tube'
-        elif 'CHS' in sec_type or sec_type.startswith('C'):
-            kind = 'pipe'
         elif sec_type.startswith('W') or sec_type.startswith('IPE') or sec_type.startswith('I'):
             kind = 'i'
-        elif 'PFC' in sec_type or 'CHANNEL' in sec_type:
-            kind = 'channel'
-        elif sec_type.startswith('T'):
-            kind = 'tee'
-        elif sec_type.startswith('L'):
-            kind = 'angle'
 
     if hasattr(etabs, 'prop_frame'):
-        rect = etabs.prop_frame.get_rectangle(section_name)
-        if rect and len(rect) >= 4:
-            depth = _safe_float(rect[2], depth)
-            width = _safe_float(rect[3], width)
-            kind = 'rectangle'
+        sec_type_oapi = etabs.prop_frame.get_type_oapi(section_name)
 
-        isec = etabs.prop_frame.get_i_section(section_name)
-        if isec and len(isec) >= 4:
-            depth = _safe_float(isec[0], depth)
-            width = _safe_float(isec[1], width)
-            flange_thickness = _safe_float(isec[2], flange_thickness)
-            web_thickness = _safe_float(isec[3], web_thickness)
-            bottom_width = _safe_float(isec[4], bottom_width) if len(isec) >= 5 else 0.0
-            bottom_flange_thickness = _safe_float(isec[5], bottom_flange_thickness) if len(isec) >= 6 else 0.0
-            kind = 'i'
+        # 1: I-section (wide flange)
+        if sec_type_oapi == 1:
+            isec = etabs.prop_frame.get_i_section(section_name)
+            if isec and len(isec) >= 4:
+                depth = _safe_float(isec[0], depth)
+                width = _safe_float(isec[1], width)
+                flange_thickness = _safe_float(isec[2], flange_thickness)
+                web_thickness = _safe_float(isec[3], web_thickness)
+                bottom_width = _safe_float(isec[4], width) if len(isec) >= 5 else width
+                bottom_flange_thickness = _safe_float(isec[5], flange_thickness) if len(isec) >= 6 else flange_thickness
+                kind = 'i'
 
-        tube = etabs.prop_frame.get_tube(section_name)
-        if tube and len(tube) >= 4:
-            depth = _safe_float(tube[0], depth)
-            width = _safe_float(tube[1], width)
-            flange_thickness = _safe_float(tube[2], flange_thickness)
-            web_thickness = _safe_float(tube[3], web_thickness)
-            kind = 'tube'
-
-        pipe = etabs.prop_frame.get_pipe(section_name)
-        if pipe and len(pipe) >= 2:
-            depth = _safe_float(pipe[0], depth)
-            width = depth
-            web_thickness = _safe_float(pipe[1], web_thickness)
-            kind = 'pipe'
-
-        circle = etabs.prop_frame.get_circle(section_name)
-        if circle and len(circle) >= 1:
-            depth = _safe_float(circle[0], depth)
-            width = depth
-            kind = 'circle'
+        # 6: Box (Tube/HSS)
+        elif sec_type_oapi == 6:
+            tube = etabs.prop_frame.get_tube(section_name)
+            if tube and len(tube) >= 4:
+                depth = _safe_float(tube[0], depth)
+                width = _safe_float(tube[1], width)
+                flange_thickness = _safe_float(tube[2], flange_thickness)
+                web_thickness = _safe_float(tube[3], web_thickness)
+                kind = 'tube'
 
     return {
         'kind': kind,
@@ -639,8 +618,21 @@ def _sanitize_block_name(value: str) -> str:
     return ''.join(ch if ch.isalnum() or ch == '_' else '_' for ch in value)
 
 
-def _column_section_block_name(section_name: str) -> str:
-    return f'STEEL_COLUMN_{_sanitize_block_name(section_name)}'
+def _column_section_block_name(section_name: str, section_info: Dict[str, Any]) -> str:
+    kind = str(section_info.get('kind', 'rectangle'))
+    width = _safe_float(section_info.get('width', 0.0), 0.0)
+    depth = _safe_float(section_info.get('depth', 0.0), 0.0)
+    web = _safe_float(section_info.get('web_thickness', 0.0), 0.0)
+    flange = _safe_float(section_info.get('flange_thickness', 0.0), 0.0)
+    bottom_width = _safe_float(section_info.get('bottom_width', width), width)
+    bottom_flange = _safe_float(section_info.get('bottom_flange_thickness', flange), flange)
+    geom_token = (
+        f"{kind}_"
+        f"w{width:.6f}_d{depth:.6f}_"
+        f"tw{web:.6f}_tf{flange:.6f}_"
+        f"bw{bottom_width:.6f}_bf{bottom_flange:.6f}"
+    )
+    return f"STEEL_COLUMN_{_sanitize_block_name(section_name)}_{_sanitize_block_name(geom_token)}"
 
 
 def _get_or_create_column_section_block(
@@ -650,7 +642,7 @@ def _get_or_create_column_section_block(
     layer: str = 'STEEL_COLUMN',
     color: int = 3,
 ) -> str:
-    block_name = _column_section_block_name(section_name)
+    block_name = _column_section_block_name(section_name, section_info)
     if block_name in doc.blocks:
         return block_name
     block = doc.blocks.new(name=block_name)

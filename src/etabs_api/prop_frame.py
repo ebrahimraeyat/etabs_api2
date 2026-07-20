@@ -727,7 +727,32 @@ class PropFrame:
         return self.SapModel.PropFrame.SetCircle(name, t3, mat_prop, color, notes, guid)
 
     def get_i_section(self, name: str):
-        '''Returns I-section dimensions.'''
+        '''Returns geometric properties of an I-section (Wide Flange) section.
+
+        I-section parameters:
+            Name (str): Name of the existing frame section property.
+            FileName (str): Name of the source file, if the section was
+                imported.
+            MatProp (str): Name of the material assigned to the section.
+            T3 (float): Overall depth of the section (dimension along local
+                axis 3) [length unit].
+            T2 (float): Width of the top flange [length unit].
+            Tf (float): Thickness of the top flange [length unit].
+            Tw (float): Web thickness (thickness of the vertical part)
+                [length unit].
+            T2b (float): Width of the bottom flange [length unit].
+            Tfb (float): Thickness of the bottom flange [length unit].
+            Color, Notes, GUID: Display/identification properties only; they
+                do not affect the section geometry.
+
+        Note:
+            The top and bottom flanges may have different dimensions
+            (T2/Tf vs T2b/Tfb), i.e. the section may be asymmetric.
+
+        Returns:
+            tuple: (t3, t2, tf, tw, t2b, tfb, color, notes, guid) or None on
+                failure.
+        '''
         ret = self.SapModel.PropFrame.GetISection(name)
         if ret[-1] != 0:
             return None
@@ -736,6 +761,31 @@ class PropFrame:
     def set_i_section(self, name: str, t3: float, t2: float, tf: float, tw: float,
                       t2b: float = 0, tfb: float = 0, mat_prop: str = 'Default',
                       color: int = -1, notes: str = '', guid: str = '') -> int:
+        '''Defines or modifies an I-section (Wide Flange) frame section property.
+
+        I-section parameters:
+            name (str): Name of the frame section property to define/modify.
+            t3 (float): Overall depth of the section (dimension along local
+                axis 3) [length unit].
+            t2 (float): Width of the top flange [length unit].
+            tf (float): Thickness of the top flange [length unit].
+            tw (float): Web thickness (thickness of the vertical part)
+                [length unit].
+            t2b (float): Width of the bottom flange [length unit]. Defaults
+                to 0, meaning it matches the top flange (t2) in ETABS.
+            tfb (float): Thickness of the bottom flange [length unit].
+                Defaults to 0, meaning it matches the top flange (tf).
+            mat_prop (str): Name of the material to assign to the section.
+            color, notes, guid: Display/identification properties only; they
+                do not affect the section geometry.
+
+        Note:
+            The top and bottom flanges may be defined independently
+            (t2/tf vs t2b/tfb), i.e. the section may be asymmetric.
+
+        Returns:
+            int: 0 if successful, nonzero otherwise.
+        '''
         return self.SapModel.PropFrame.SetISection(name, t3, t2, tf, tw, t2b, tfb,
                                                     mat_prop, color, notes, guid)
 
@@ -752,7 +802,26 @@ class PropFrame:
         return self.SapModel.PropFrame.SetPipe(name, od, t, mat_prop, color, notes, guid)
 
     def get_tube(self, name: str):
-        '''Returns (t3, t2, tf, tw, color, notes, guid) for a tube (HSS) section.'''
+        '''Returns geometric properties of a Box (Tube/HSS) section.
+
+        Box section parameters:
+            Name (str): Name of the existing frame section property.
+            FileName (str): Name of the source file, if the section was imported.
+            MatProp (str): Name of the material assigned to the section.
+            T3 (float): Overall depth of the section (dimension along local
+                axis 3) [length unit].
+            T2 (float): Overall width of the section (dimension along local
+                axis 2) [length unit].
+            Tf (float): Flange thickness (wall thickness of the top and
+                bottom walls) [length unit].
+            Tw (float): Web thickness (wall thickness of the left and right
+                walls) [length unit].
+            Color, Notes, GUID: Display/identification properties only; they
+                do not affect the section geometry.
+
+        Returns:
+            tuple: (t3, t2, tf, tw, color, notes, guid) or None on failure.
+        '''
         ret = self.SapModel.PropFrame.GetTube(name)
         if ret[-1] != 0:
             return None
@@ -761,6 +830,25 @@ class PropFrame:
     def set_tube(self, name: str, t3: float, t2: float, tf: float, tw: float,
                  mat_prop: str = 'Default', color: int = -1,
                  notes: str = '', guid: str = '') -> int:
+        '''Defines or modifies a Box (Tube/HSS) frame section property.
+
+        Box section parameters:
+            name (str): Name of the frame section property to define/modify.
+            t3 (float): Overall depth of the section (dimension along local
+                axis 3) [length unit].
+            t2 (float): Overall width of the section (dimension along local
+                axis 2) [length unit].
+            tf (float): Flange thickness (wall thickness of the top and
+                bottom walls) [length unit].
+            tw (float): Web thickness (wall thickness of the left and right
+                walls) [length unit].
+            mat_prop (str): Name of the material to assign to the section.
+            color, notes, guid: Display/identification properties only; they
+                do not affect the section geometry.
+
+        Returns:
+            int: 0 if successful, nonzero otherwise.
+        '''
         return self.SapModel.PropFrame.SetTube(name, t3, t2, tf, tw, mat_prop, color, notes, guid)
 
     def get_material_of_section(self, name: str):
