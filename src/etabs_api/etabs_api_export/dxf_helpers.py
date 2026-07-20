@@ -1,5 +1,6 @@
 import math
-from typing import Iterable, Sequence, Tuple
+from pathlib import Path
+from typing import Iterable, Optional, Sequence, Tuple, Union
 
 
 def _get_ezdxf():
@@ -21,8 +22,10 @@ def create_layers(doc, layers):
             doc.layers.get(name).dxf.color = color
 
 
-def create_drawing(version: str = 'R2010'):
+def create_drawing(version: str = 'R2010', template: Optional[Union[str, Path]] = None):
     ezdxf = _get_ezdxf()
+    if template is not None:
+        return ezdxf.readfile(str(template))
     return getattr(ezdxf, 'new')(version)
 
 
@@ -45,6 +48,9 @@ def draw_text(entity, text: str, insert: Tuple[float, float], rotation: float = 
 
 
 def _create_pin_block(doc, radius: float = 0.12, color: int = 1):
+    template_block_name = 'STEEL_PIN_SYMBOL'
+    if template_block_name in doc.blocks:
+        return template_block_name
     block_name = f'STEEL_PIN_SYMBOL_{radius:.3f}'
     if block_name in doc.blocks:
         return block_name
@@ -67,23 +73,29 @@ def draw_pin_symbol(entity, x: float, y: float, size: float = 0.12, layer: str =
     entity.add_blockref(block_name, (x, y), dxfattribs={'layer': layer, 'color': 1})
 
 
-def _create_fixed_symbol_block(doc, size: float = 0.08, color: int = 1):
+def _create_fixed_symbol_block(doc, size: float = 0.08, color: int = 1, tip_offset: float = 0.08):
+    template_block_name = 'STEEL_FIXED_SYMBOL'
+    if template_block_name in doc.blocks:
+        return template_block_name
     block_name = f'STEEL_FIXED_SYMBOL_{size:.3f}'
     if block_name in doc.blocks:
         return block_name
     block = doc.blocks.new(name=block_name)
-    p1 = (0.0, 0.0)
-    p2 = (-size * 1.35, size * 0.6)
-    p3 = (-size * 1.35, -size * 0.6)
+    p1 = (tip_offset, 0.0)
+    p2 = (tip_offset - size * 1.35, size * 0.6)
+    p3 = (tip_offset - size * 1.35, -size * 0.6)
     block.add_solid([p1, p2, p3], dxfattribs={'color': color})
     return block_name
 
 
 def draw_fixed_symbol(entity, x: float, y: float, angle: float = 0.0, size: float = 1.0,
-                      layer: str = 'STEEL_CONNECTION'):
+                      layer: str = 'STEEL_CONNECTION', tip_offset: float = 0.08):
     doc = entity.doc
-    block_name = _create_fixed_symbol_block(doc, size=size, color=1)
-    entity.add_blockref(block_name, (x, y), dxfattribs={'rotation': angle, 'layer': layer, 'color': 1})
+    block_name = _create_fixed_symbol_block(doc, size=size, color=1, tip_offset=tip_offset)
+    ux = math.cos(math.radians(angle))
+    uy = math.sin(math.radians(angle))
+    insert = (x - ux * tip_offset, y - uy * tip_offset)
+    entity.add_blockref(block_name, insert, dxfattribs={'rotation': angle, 'layer': layer, 'color': 1})
 
 
 def rectangle_polygon(cx: float, cy: float, width: float, height: float, angle_deg: float = 0.0):

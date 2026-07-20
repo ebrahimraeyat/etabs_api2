@@ -1,6 +1,6 @@
 import math
 from pathlib import Path
-from typing import Any, Dict, Iterable, Optional, Sequence, Tuple
+from typing import Any, Dict, Iterable, Optional, Sequence, Tuple, Union
 
 from ..python_functions import open_file
 
@@ -13,6 +13,9 @@ from .dxf_helpers import (
     draw_line,
     draw_pin_symbol,
 )
+
+
+DEFAULT_STEEL_FRAME_TEMPLATE = Path(__file__).with_name('templates') / 'dxf' / 'steel_frame_template.dxf'
 
 
 def _get_ezdxf():
@@ -699,11 +702,14 @@ def export_steel_frame_plan_to_dxf(
     text_height: float = 0.12,
     symbol_size: float = 0.06,
     fixed_symbol_size: float = 0.1,
+    fixed_symbol_tip_offset: float = 0.08,
     column_gap: float = 0.03,
     draw_column_labels: bool = False,
+    template: Optional[Union[str, Path]] = None,
 ) -> None:
     ezdxf = _get_ezdxf()
-    doc = create_drawing('R2010')
+    template_path = Path(template) if template is not None else DEFAULT_STEEL_FRAME_TEMPLATE
+    doc = create_drawing('R2010', template=template_path if template_path.exists() else None)
     create_layers(doc, {
         'STEEL_MAIN_BEAM': 8,
         'STEEL_SECONDARY_BEAM': 7,
@@ -807,11 +813,11 @@ def export_steel_frame_plan_to_dxf(
                 offset=symbol_offset,
             )
             if start_type == 'fixed':
-                draw_fixed_symbol(msp, start_x, start_y, angle=angle, size=fixed_symbol_size)
+                draw_fixed_symbol(msp, start_x, start_y, angle=angle, size=fixed_symbol_size, tip_offset=fixed_symbol_tip_offset)
             elif start_type == 'pinned':
                 draw_pin_symbol(msp, start_x, start_y, size=symbol_size)
             if end_type == 'fixed':
-                draw_fixed_symbol(msp, end_x, end_y, angle=angle + 180.0, size=fixed_symbol_size)
+                draw_fixed_symbol(msp, end_x, end_y, angle=angle + 180.0, size=fixed_symbol_size, tip_offset=fixed_symbol_tip_offset)
             elif end_type == 'pinned':
                 draw_pin_symbol(msp, end_x, end_y, size=symbol_size)
 

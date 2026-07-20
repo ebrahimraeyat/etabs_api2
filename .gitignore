@@ -162,6 +162,10 @@ ENV/
 *.$2k
 *.sbk
 
+# AutoCAD lock files
+*.dwl
+*.dwl2
+
 # tex
 *.aux
 *.fls
