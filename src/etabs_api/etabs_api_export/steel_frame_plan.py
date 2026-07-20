@@ -631,6 +631,43 @@ def _draw_column_section(
         _draw_section_outline(entity, cx, cy, width, depth, rotation=rotation, layer=layer, color=color)
 
 
+def _sanitize_block_name(value: str) -> str:
+    return ''.join(ch if ch.isalnum() or ch == '_' else '_' for ch in value)
+
+
+def _column_section_block_name(section_name: str) -> str:
+    return f'STEEL_COLUMN_{_sanitize_block_name(section_name)}'
+
+
+def _get_or_create_column_section_block(
+    doc,
+    section_name: str,
+    section_info: Dict[str, Any],
+    layer: str = 'STEEL_COLUMN',
+    color: int = 3,
+) -> str:
+    block_name = _column_section_block_name(section_name)
+    if block_name in doc.blocks:
+        return block_name
+    block = doc.blocks.new(name=block_name)
+    _draw_column_section(block, 0.0, 0.0, section_info, layer=layer, color=color)
+    return block_name
+
+
+def _draw_column_section_block(
+    entity,
+    cx: float,
+    cy: float,
+    section_name: str,
+    section_info: Dict[str, Any],
+    rotation: float = 0.0,
+    layer: str = 'STEEL_COLUMN',
+    color: int = 3,
+):
+    block_name = _get_or_create_column_section_block(entity.doc, section_name, section_info, layer=layer, color=color)
+    entity.add_blockref(block_name, (cx, cy), dxfattribs={'rotation': rotation, 'layer': layer, 'color': color})
+
+
 def _draw_beam_outline(entity, x1: float, y1: float, x2: float, y2: float,
                        width: float, layer: str = 'STEEL_SECONDARY_BEAM',
                        color: int = 7, draw_centerline: bool = False):
@@ -786,10 +823,11 @@ def export_steel_frame_plan_to_dxf(
             angle = math.degrees(math.atan2(y2 - y1, x2 - x1))
             cx = (x1 + x2) / 2.0 + dx_offset
             cy = (y1 + y2) / 2.0
-            _draw_column_section(
+            _draw_column_section_block(
                 msp,
                 cx,
                 cy,
+                section_name,
                 section_info,
                 rotation=angle,
                 layer='STEEL_COLUMN',
