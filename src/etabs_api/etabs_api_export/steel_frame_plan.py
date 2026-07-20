@@ -90,7 +90,8 @@ def _normalize_angle(angle: float) -> float:
 
 
 def _section_label(entity, text: str, x1: float, y1: float, x2: float, y2: float,
-                   offset: float = 0.0, text_height: float = 0.12) -> None:
+                   offset: float = 0.0, text_height: float = 0.15,
+                   text_style: Optional[str] = 'Details_TS') -> None:
     if not text:
         return
     mx = (x1 + x2) / 2.0
@@ -105,7 +106,7 @@ def _section_label(entity, text: str, x1: float, y1: float, x2: float, y2: float
         ny = ux
         mx += nx * offset
         my += ny * offset
-    draw_text(entity, text, (mx, my), rotation=angle, height=text_height, layer='STEEL_LABEL', centered=True)
+    draw_text(entity, text, (mx, my), rotation=angle, height=text_height, layer='STEEL_LABEL', centered=True, style=text_style)
 
 
 def _connection_symbol_position(
@@ -699,7 +700,8 @@ def export_steel_frame_plan_to_dxf(
     stories: Optional[Sequence[str]] = None,
     trim_intersections: bool = True,
     draw_centerline: bool = False,
-    text_height: float = 0.12,
+    text_height: float = 0.15,
+    text_style: Optional[str] = 'Details_TS',
     symbol_size: float = 0.06,
     fixed_symbol_size: float = 0.1,
     fixed_symbol_tip_offset: float = 0.08,
@@ -792,6 +794,7 @@ def export_steel_frame_plan_to_dxf(
                 y2,
                 offset=label_offset,
                 text_height=text_height,
+                text_style=text_style,
             )
 
             start_type, end_type = _connection_type(etabs, name)
@@ -848,6 +851,7 @@ def export_steel_frame_plan_to_dxf(
                     x2 + dx_offset,
                     y2,
                     text_height=text_height,
+                    text_style=text_style,
                 )
 
         xmin, ymin, xmax, ymax = etabs.story.get_story_boundbox(story_name, len_unit='m')

@@ -35,8 +35,11 @@ def draw_line(entity, start: Tuple[float, float], end: Tuple[float, float], laye
 
 def draw_text(entity, text: str, insert: Tuple[float, float], rotation: float = 0.0,
               height: float = 0.2, layer: str = 'STEEL_LABEL',
-              centered: bool = False):  # type: ignore
-    text_entity = entity.add_text(text, dxfattribs={'layer': layer, 'color': 3})
+              centered: bool = False, style: Optional[str] = None):  # type: ignore
+    dxfattribs = {'layer': layer, 'color': 3}
+    if style and style in entity.doc.styles:
+        dxfattribs['style'] = style
+    text_entity = entity.add_text(text, dxfattribs=dxfattribs)
     text_entity.dxf.height = height
     text_entity.dxf.rotation = rotation
     if centered:
