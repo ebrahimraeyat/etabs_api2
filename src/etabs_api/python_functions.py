@@ -243,12 +243,22 @@ def get_column_labels(df, etabs):
     def labels_for_column(col):
         labels = set()
         for name in col.dropna():
-            if name is not None:
+            if name is not None and name != '':
                 label = etabs.SapModel.FrameObj.GetLabelFromName(str(name))[0]
                 if label is not None:
                     labels.add(label)
         return ','.join(sorted(labels))
-    return [labels_for_column(df[c]) for c in df.columns]
+    raw_labels = [labels_for_column(df[c]) for c in df.columns]
+    # De-duplicate (e.g. empty/all-None stacks) so column labels stay unique —
+    # duplicate labels break scalar `.at[]`/`.loc[]` lookups (returns a Series).
+    seen: dict = {}
+    unique_labels = []
+    for i, label in enumerate(raw_labels):
+        key = label if label else f"Stack{i + 1}"
+        count = seen.get(key, 0)
+        seen[key] = count + 1
+        unique_labels.append(key if count == 0 else f"{key}_{count + 1}")
+    return unique_labels
 
 def broadcast(x, n):
     # if scalar, repeat; if list-like, ensure length matches n
