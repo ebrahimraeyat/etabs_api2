@@ -1,16 +1,107 @@
 import sys
 from pathlib import Path
 import math
+from typing import Dict, List, Tuple
+import pytest
 
 # etabs_api_path = Path(__file__).parent.parent / 'src'
 # sys.path.insert(0, str(etabs_api_path))
 
 from etabs_api.load_combinations import (
+    LoadCombination,
     get_mabhas6_load_combinations,
     generate_concrete_load_combinations,
     get_363_2_linear_load_combinations,
     generate_363_2_load_combinations,
 )
+
+
+ComboCases = Dict[str, Tuple[List[int], List[str]]]
+LoadCaseLoads = Dict[str, Tuple[int, List[str]]]
+
+
+class DummyRespCombo:
+    def __init__(self, combo_cases: ComboCases) -> None:
+        self.combo_cases = combo_cases
+
+    def GetCaseList(self, name: str):
+        case_types, case_names = self.combo_cases[name]
+        scale_factors = [1.0] * len(case_names)
+        return len(case_names), case_types, case_names, scale_factors, 0
+
+
+class DummyLoadCases:
+    def __init__(self, load_case_loads: LoadCaseLoads) -> None:
+        self.load_case_loads = load_case_loads
+        self.StaticLinear = DummyStaticLoadCases(load_case_loads)
+        self.StaticNonlinear = DummyStaticLoadCases(load_case_loads)
+
+    def GetTypeOAPI(self, name: str):
+        if name not in self.load_case_loads:
+            return [0, 0]
+        return [self.load_case_loads[name][0], 0]
+
+    def get_seismic_load_cases(self) -> List[str]:
+        return ['EX']
+
+
+class DummyStaticLoadCases:
+    def __init__(self, load_case_loads: LoadCaseLoads) -> None:
+        self.load_case_loads = load_case_loads
+
+    def GetLoads(self, name: str):
+        load_names = self.load_case_loads[name][1]
+        return len(load_names), ['Load'] * len(load_names), load_names, [1.0] * len(load_names), 0
+
+
+class DummySapModel:
+    def __init__(self, combo_cases: ComboCases, load_case_loads: LoadCaseLoads) -> None:
+        self.RespCombo = DummyRespCombo(combo_cases)
+        self.LoadCases = DummyLoadCases(load_case_loads)
+
+
+class DummyEtabs:
+    def __init__(self, combo_cases: ComboCases, load_case_loads: LoadCaseLoads = None) -> None:
+        if load_case_loads is None:
+            load_case_loads = {}
+        self.SapModel = DummySapModel(combo_cases, load_case_loads)
+        self.load_cases = self.SapModel.LoadCases
+
+
+@pytest.mark.unit
+def test_is_seismic_finds_nested_load_combo_case():
+    combo_cases = {
+        'COMBO1': ([0, 1], ['DL', 'COMBO2']),
+        'COMBO2': ([0, 1], ['LL', 'COMBO3']),
+        'COMBO3': ([0], ['EX']),
+    }
+    load_combinations = LoadCombination(DummyEtabs(combo_cases))
+
+    assert load_combinations.is_seismic('COMBO1') is True
+
+
+@pytest.mark.unit
+def test_is_seismic_ignores_circular_nested_load_combo():
+    combo_cases = {
+        'COMBO1': ([0, 1], ['DL', 'COMBO2']),
+        'COMBO2': ([0, 1], ['LL', 'COMBO1']),
+    }
+    load_combinations = LoadCombination(DummyEtabs(combo_cases))
+
+    assert load_combinations.is_seismic('COMBO1') is False
+
+
+@pytest.mark.unit
+def test_is_seismic_finds_nested_static_nonlinear_load_case():
+    combo_cases = {
+        'COMBO1': ([0], ['COMBO1-NL']),
+    }
+    load_case_loads = {
+        'COMBO1-NL': (2, ['DL', 'EX']),
+    }
+    load_combinations = LoadCombination(DummyEtabs(combo_cases, load_case_loads))
+
+    assert load_combinations.is_seismic('COMBO1') is True
 
 
 def test_get_mabhas6_load_combinations():
