@@ -125,17 +125,6 @@ class Renderer3D:
                 [start[2], end[2]],
                 color=frame.color,
                 linewidth=3,
-                label=frame.obj_type if frame.obj_type not in self._drawn_types else "",
-            )
-            
-            # Optional: Draw endpoints as small spheres
-            self.ax.scatter(
-                [start[0], end[0]],
-                [start[1], end[1]],
-                [start[2], end[2]],
-                color=frame.color,
-                s=20,
-                edgecolors='none',
             )
             
             self._drawn_types.add(frame.obj_type)
@@ -163,17 +152,7 @@ class Renderer3D:
             )
             self.ax.add_collection3d(collection)
             
-            # Add label to legend (only once per type)
-            if area.obj_type not in self._drawn_types:
-                self.ax.scatter(
-                    [vertices[0, 0]],
-                    [vertices[0, 1]],
-                    [vertices[0, 2]],
-                    color=area.color,
-                    s=100,
-                    label=area.obj_type,
-                )
-                self._drawn_types.add(area.obj_type)
+            self._drawn_types.add(area.obj_type)
     
     def _apply_view_projection(self):
         """Apply perspective or orthographic projection."""
@@ -183,14 +162,5 @@ class Renderer3D:
             self.ax.view_init(elev=0, azim=0)  # Top-down orthographic
     
     def _configure_axes(self):
-        """Configure axis labels, grid, and limits."""
-        self.ax.set_xlabel('X (Global)')
-        self.ax.set_ylabel('Y (Global)')
-        self.ax.set_zlabel('Z (Elevation)')
-        
-        # Add grid
-        self.ax.grid(True, alpha=0.3)
-        
-        # Add legend if types were drawn
-        if self._drawn_types:
-            self.ax.legend(loc='upper left', fontsize=8)
+        """Hide axes, ticks, and panes so only the 3D model is visible."""
+        self.ax.set_axis_off()
