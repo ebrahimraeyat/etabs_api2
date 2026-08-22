@@ -35,6 +35,7 @@ from .diaphragm import Diaphragm
 from .func import Func
 from .pier import Pier
 from .shearwall import ShearWall
+from .visualization import Visualization
 
 __all__ = ['EtabsModel']
 
@@ -144,6 +145,7 @@ class EtabsModel:
             self.func = Func(self)
             self.pier = Pier(self)
             self.shearwall = ShearWall(self)
+            self.visualization = Visualization(self, self.SapModel)
             try:
                 from .controls_input import ControlsInput
                 self.controls_input = ControlsInput(self)

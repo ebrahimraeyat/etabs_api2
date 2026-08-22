@@ -72,8 +72,29 @@ class Visualization:
                 dpi=300
             )
         """
-        # TODO: Implement export
-        raise NotImplementedError("Phase 3 implementation pending")
+        from pathlib import Path
+        
+        # Ensure output directory exists
+        output_path = Path(output_path)
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        
+        # Set view mode
+        self.renderer.set_view_mode(view_mode)
+        
+        # Extract and render geometry
+        geometry = self.geometry_extractor.extract_all(colors=colors)
+        
+        # Only render if there's geometry
+        if not geometry['frames'] and not geometry['areas']:
+            raise ValueError("No geometry found in ETABS model")
+        
+        # Render to figure
+        self.renderer.render_geometry(self.geometry_extractor)
+        
+        # Save to image
+        self.renderer.render_to_image(str(output_path), dpi=dpi)
+        
+        print(f"3D view exported to: {output_path}")
     
     def export_3d_view_both(
         self,
@@ -100,8 +121,39 @@ class Visualization:
             # Creates: ./3d_views/model_perspective.png
             #          ./3d_views/model_orthographic.png
         """
-        # TODO: Implement export
-        raise NotImplementedError("Phase 3 implementation pending")
+        from pathlib import Path
+        
+        output_dir = Path(output_dir)
+        output_dir.mkdir(parents=True, exist_ok=True)
+        
+        # Get model name from etabs
+        try:
+            model_name = self.etabs.get_file_name_without_suffix()
+        except:
+            model_name = "model"
+        
+        # Export both views
+        perspective_path = output_dir / f"{model_name}_perspective.png"
+        orthographic_path = output_dir / f"{model_name}_orthographic.png"
+        
+        self.export_3d_view(
+            str(perspective_path),
+            view_mode='perspective',
+            colors=colors,
+            dpi=dpi,
+        )
+        
+        self.export_3d_view(
+            str(orthographic_path),
+            view_mode='orthographic',
+            colors=colors,
+            dpi=dpi,
+        )
+        
+        return {
+            'perspective': str(perspective_path),
+            'orthographic': str(orthographic_path),
+        }
     
     def export_to_dxf_3d(self, output_path: str):
         """
