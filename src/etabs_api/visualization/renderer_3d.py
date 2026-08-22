@@ -44,6 +44,7 @@ class Renderer3D:
         self.view_mode = 'perspective'  # or 'orthographic'
         self.fig = None
         self.ax = None
+        self._drawn_types = set()  # Track drawn types for legend
     
     def set_view_mode(self, mode: Literal['perspective', 'orthographic'] = 'perspective'):
         """
@@ -66,8 +67,33 @@ class Renderer3D:
         Returns:
             matplotlib.figure.Figure instance
         """
-        # TODO: Implement rendering
-        raise NotImplementedError("Phase 2 implementation pending")
+        # Reset drawn types for new render
+        self._drawn_types = set()
+        
+        # Create figure with 3D axis
+        self.fig = plt.figure(figsize=(self.fig_width, self.fig_height), dpi=self.dpi)
+        self.ax = self.fig.add_subplot(111, projection='3d')
+        
+        # Set white background
+        self.fig.patch.set_facecolor('white')
+        self.ax.set_facecolor('white')
+        
+        # Extract geometry
+        geometry = geometry_extractor.extract_all()
+        
+        # Draw frames and areas
+        if geometry['frames']:
+            self._draw_frames(geometry['frames'])
+        if geometry['areas']:
+            self._draw_areas(geometry['areas'])
+        
+        # Apply view projection
+        self._apply_view_projection()
+        
+        # Set axis labels and limits
+        self._configure_axes()
+        
+        return self.fig
     
     def render_to_image(self, output_path: str, dpi: Optional[int] = None):
         """
@@ -84,14 +110,68 @@ class Renderer3D:
         self.fig.savefig(output_path, dpi=dpi_to_use, bbox_inches='tight', facecolor='white')
     
     def _draw_frames(self, frames):
-        """Draw frame objects (beams/columns/braces) as 3D boxes."""
-        # TODO: Implement frame drawing
-        pass
+        """Draw frame objects (beams/columns/braces) as 3D line segments or boxes."""
+        for frame in frames:
+            start = np.array(frame.start)
+            end = np.array(frame.end)
+            
+            # Draw as a line segment (simple representation)
+            # For volumetric representation, we'd need to draw boxes around the line
+            self.ax.plot(
+                [start[0], end[0]],
+                [start[1], end[1]],
+                [start[2], end[2]],
+                color=frame.color,
+                linewidth=3,
+                label=frame.obj_type if frame.obj_type not in self._drawn_types else "",
+            )
+            
+            # Optional: Draw endpoints as small spheres
+            self.ax.scatter(
+                [start[0], end[0]],
+                [start[1], end[1]],
+                [start[2], end[2]],
+                color=frame.color,
+                s=20,
+                edgecolors='none',
+            )
+            
+            self._drawn_types.add(frame.obj_type)
     
     def _draw_areas(self, areas):
-        """Draw area objects (floors/walls/openings) as filled polygons."""
-        # TODO: Implement area drawing
-        pass
+        """Draw area objects (floors/walls/openings) as filled 3D polygons."""
+        for area in areas:
+            if len(area.vertices) < 3:
+                continue  # Need at least 3 points for a polygon
+            
+            # Convert vertices to numpy array for easier manipulation
+            vertices = np.array(area.vertices)
+            
+            # Create a polygon face
+            # Matplotlib's Poly3DCollection expects a list of polygons,
+            # where each polygon is defined by a list of (x, y, z) vertices
+            poly = [[vertices]]  # Wrap in list for Poly3DCollection
+            
+            collection = Poly3DCollection(
+                poly,
+                alpha=0.7,
+                facecolor=area.color,
+                edgecolor='black',
+                linewidth=0.5,
+            )
+            self.ax.add_collection3d(collection)
+            
+            # Add label to legend (only once per type)
+            if area.obj_type not in self._drawn_types:
+                self.ax.scatter(
+                    [vertices[0, 0]],
+                    [vertices[0, 1]],
+                    [vertices[0, 2]],
+                    color=area.color,
+                    s=100,
+                    label=area.obj_type,
+                )
+                self._drawn_types.add(area.obj_type)
     
     def _apply_view_projection(self):
         """Apply perspective or orthographic projection."""
@@ -99,3 +179,16 @@ class Renderer3D:
             self.ax.view_init(elev=20, azim=30)  # Isometric-like
         else:  # orthographic
             self.ax.view_init(elev=0, azim=0)  # Top-down orthographic
+    
+    def _configure_axes(self):
+        """Configure axis labels, grid, and limits."""
+        self.ax.set_xlabel('X (Global)')
+        self.ax.set_ylabel('Y (Global)')
+        self.ax.set_zlabel('Z (Elevation)')
+        
+        # Add grid
+        self.ax.grid(True, alpha=0.3)
+        
+        # Add legend if types were drawn
+        if self._drawn_types:
+            self.ax.legend(loc='upper left', fontsize=8)
