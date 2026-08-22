@@ -287,3 +287,78 @@ class TestVisualizationAPI:
             assert 'orthographic' in result
             assert Path(result['perspective']).exists()
             assert Path(result['orthographic']).exists()
+
+
+class TestVisualizationAkhonzadeh:
+    """Integration tests with akhonzadeh real model."""
+    
+    @pytest.mark.integration
+    def test_akhonzadeh_perspective_export(self):
+        """Test 3D perspective view export with akhonzadeh model."""
+        pytest.importorskip("etabs_api")
+        from src.etabs_api.etabs_obj import EtabsModel
+        
+        model_path = Path(__file__).parent / 'files' / 'akhonzadeh.EDB'
+        assert model_path.exists(), f"Model file not found: {model_path}"
+        
+        etabs = EtabsModel(attach_to_instance=True, backup=False)
+        etabs.SapModel.File.OpenFile(str(model_path))
+        
+        with tempfile.TemporaryDirectory() as tmpdir:
+            output_path = Path(tmpdir) / 'akhonzadeh_perspective.png'
+            etabs.visualization.export_3d_view(
+                str(output_path),
+                view_mode='perspective',
+                dpi=100,
+            )
+            
+            assert output_path.exists()
+            assert output_path.stat().st_size > 0
+    
+    @pytest.mark.integration
+    def test_akhonzadeh_orthographic_export(self):
+        """Test 3D orthographic view export with akhonzadeh model."""
+        pytest.importorskip("etabs_api")
+        from src.etabs_api.etabs_obj import EtabsModel
+        
+        model_path = Path(__file__).parent / 'files' / 'akhonzadeh.EDB'
+        assert model_path.exists(), f"Model file not found: {model_path}"
+        
+        etabs = EtabsModel(attach_to_instance=True, backup=False)
+        etabs.SapModel.File.OpenFile(str(model_path))
+        
+        with tempfile.TemporaryDirectory() as tmpdir:
+            output_path = Path(tmpdir) / 'akhonzadeh_orthographic.png'
+            etabs.visualization.export_3d_view(
+                str(output_path),
+                view_mode='orthographic',
+                dpi=100,
+            )
+            
+            assert output_path.exists()
+            assert output_path.stat().st_size > 0
+    
+    @pytest.mark.integration
+    def test_akhonzadeh_both_views_export(self):
+        """Test dual view export with akhonzadeh model."""
+        pytest.importorskip("etabs_api")
+        from src.etabs_api.etabs_obj import EtabsModel
+        
+        model_path = Path(__file__).parent / 'files' / 'akhonzadeh.EDB'
+        assert model_path.exists(), f"Model file not found: {model_path}"
+        
+        etabs = EtabsModel(attach_to_instance=True, backup=False)
+        etabs.SapModel.File.OpenFile(str(model_path))
+        
+        with tempfile.TemporaryDirectory() as tmpdir:
+            result = etabs.visualization.export_3d_view_both(
+                output_dir=tmpdir,
+                dpi=100,
+            )
+            
+            assert 'perspective' in result
+            assert 'orthographic' in result
+            assert Path(result['perspective']).exists()
+            assert Path(result['orthographic']).exists()
+            assert Path(result['perspective']).stat().st_size > 0
+            assert Path(result['orthographic']).stat().st_size > 0

@@ -6,6 +6,8 @@ Outputs high-quality PNG/JPG images with white background.
 """
 
 from typing import Optional, Literal
+import matplotlib
+matplotlib.use('Agg')  # Use non-interactive backend
 import matplotlib.pyplot as plt
 from mpl_toolkits.mplot3d import Axes3D
 from mpl_toolkits.mplot3d.art3d import Poly3DCollection
@@ -145,15 +147,15 @@ class Renderer3D:
                 continue  # Need at least 3 points for a polygon
             
             # Convert vertices to numpy array for easier manipulation
-            vertices = np.array(area.vertices)
+            vertices = np.array(area.vertices, dtype=float)
             
-            # Create a polygon face
-            # Matplotlib's Poly3DCollection expects a list of polygons,
-            # where each polygon is defined by a list of (x, y, z) vertices
-            poly = [[vertices]]  # Wrap in list for Poly3DCollection
+            # Poly3DCollection expects a list of polygons (lists of vertices)
+            # Each vertex should be a tuple or array of (x, y, z)
+            # Format: [polygon1, polygon2, ...] where each polygon is [[x1,y1,z1], [x2,y2,z2], ...]
+            poly_list = [vertices.tolist()]
             
             collection = Poly3DCollection(
-                poly,
+                poly_list,
                 alpha=0.7,
                 facecolor=area.color,
                 edgecolor='black',
