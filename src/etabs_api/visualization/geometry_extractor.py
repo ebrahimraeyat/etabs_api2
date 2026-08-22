@@ -117,15 +117,155 @@ class GeometryExtractor:
         Extract frame objects (beams, columns, braces) using GetAllFrames.
         
         Implements batch processing pattern from import_model.py.
+        Returns batch-retrieved frame properties and coordinates.
         """
-        # TODO: Implement frame extraction
-        raise NotImplementedError("Phase 1 implementation pending")
+        frames_list = []
+        
+        # GetAllFrames returns tuple:
+        # (count, names[], section_names[], heights[], widths[], tf[], tw[], ...,
+        #  x1[], y1[], z1[], x2[], y2[], z2[], ...)
+        frame_data = self.SapModel.FrameObj.GetAllFrames()
+        frame_count = frame_data[0]
+        
+        if frame_count == 0:
+            return frames_list
+        
+        frame_names = frame_data[1]
+        section_names = frame_data[2]
+        heights = frame_data[3]
+        widths = frame_data[4]
+        
+        # Coordinate indices in the tuple: [6:9] = start, [9:12] = end
+        x1_coords = frame_data[6]
+        y1_coords = frame_data[7]
+        z1_coords = frame_data[8]
+        x2_coords = frame_data[9]
+        y2_coords = frame_data[10]
+        z2_coords = frame_data[11]
+        
+        # Get frame properties (section dimensions, etc.)
+        frame_props = self.SapModel.PropFrame.GetAllFrameProperties()
+        section_names_props = frame_props[1] if frame_props[0] > 0 else []
+        
+        for i in range(frame_count):
+            frame_name = frame_names[i]
+            section_name = section_names[i]
+            
+            # Get coordinates
+            start = (x1_coords[i], y1_coords[i], z1_coords[i])
+            end = (x2_coords[i], y2_coords[i], z2_coords[i])
+            
+            # Get dimensions
+            width = widths[i] if section_name and i < len(widths) else 0.3
+            height = heights[i] if section_name and i < len(heights) else 0.3
+            
+            # Get rotation angle
+            try:
+                rotation = self.SapModel.FrameObj.GetLocalAxes(frame_name)[0]
+            except:
+                rotation = 0.0
+            
+            # Get story label
+            try:
+                label, story, _ = self.SapModel.FrameObj.GetLabelFromName(frame_name)
+            except:
+                label = frame_name
+                story = "Unknown"
+            
+            # Classify frame type and get color
+            obj_type = 'beam'  # default
+            if self.etabs.frame_obj.is_column(frame_name):
+                obj_type = 'column'
+            elif self.etabs.frame_obj.is_brace(frame_name):
+                obj_type = 'brace'
+            
+            color = color_map.get(obj_type, self.DEFAULT_COLORS[obj_type])
+            
+            # Create Box3D object
+            box = Box3D(
+                name=frame_name,
+                obj_type=obj_type,
+                story=story,
+                start=start,
+                end=end,
+                width=width,
+                height=height,
+                rotation=rotation,
+                color=color,
+            )
+            frames_list.append(box)
+        
+        return frames_list
     
     def _extract_areas(self, color_map: Dict) -> List[Polygon3D]:
         """
         Extract area objects (floors, walls, openings) using GetAllAreas.
         
-        Uses delimiter-based polygon extraction for efficiency.
+        Uses delimiter-based polygon extraction from flattened coordinate arrays.
+        Implementation based on import_model.py pattern.
         """
-        # TODO: Implement area extraction
-        raise NotImplementedError("Phase 1 implementation pending")
+        areas_list = []
+        
+        # GetAllAreas returns tuple:
+        # (count, names[], design_types[], _, delimiters[], _, 
+        #  x_coords[], y_coords[], z_coords[], ...)
+        area_data = self.SapModel.AreaObj.GetAllAreas()
+        area_count = area_data[0]
+        
+        if area_count == 0:
+            return areas_list
+        
+        area_names = area_data[1]
+        design_types = area_data[2]
+        delimiters = area_data[4]
+        
+        # Flattened coordinate arrays
+        x_coords = area_data[6]
+        y_coords = area_data[7]
+        z_coords = area_data[8]
+        
+        # Extract polygons using delimiters
+        start_idx = 0
+        for i in range(area_count):
+            area_name = area_names[i]
+            design_type = design_types[i]
+            end_idx = delimiters[i] + 1  # delimiters point to last index of polygon
+            
+            # Extract vertices for this polygon
+            xs = x_coords[start_idx:end_idx]
+            ys = y_coords[start_idx:end_idx]
+            zs = z_coords[start_idx:end_idx]
+            
+            vertices = list(zip(xs, ys, zs))
+            
+            # Map design type to object type
+            obj_type = 'floor'  # default
+            if design_type == 1:
+                obj_type = 'wall'
+            elif design_type == 4:
+                obj_type = 'opening'
+            elif design_type == 2:
+                obj_type = 'floor'
+            
+            # Get story label
+            try:
+                label, story, _ = self.SapModel.AreaObj.GetLabelFromName(area_name)
+            except:
+                label = area_name
+                story = "Unknown"
+            
+            color = color_map.get(obj_type, self.DEFAULT_COLORS[obj_type])
+            
+            # Create Polygon3D object
+            polygon = Polygon3D(
+                name=area_name,
+                obj_type=obj_type,
+                story=story,
+                vertices=vertices,
+                color=color,
+            )
+            areas_list.append(polygon)
+            
+            start_idx = end_idx
+        
+        return areas_list
