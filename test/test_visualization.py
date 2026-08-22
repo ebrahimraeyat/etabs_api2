@@ -4,11 +4,16 @@ Tests for 3D visualization module.
 Includes unit tests (no ETABS required) and integration tests (requires ETABS).
 """
 
-import pytest
+import sys
 from pathlib import Path
+import pytest
 import tempfile
 import numpy as np
 
+etabs_api_path = Path(__file__).parent.parent / 'src'
+sys.path.insert(0, str(etabs_api_path))
+
+from shayesteh import etabs, open_etabs_file
 from src.etabs_api.visualization.geometry_extractor import GeometryExtractor, Box3D, Polygon3D
 from src.etabs_api.visualization.renderer_3d import Renderer3D
 
@@ -166,14 +171,9 @@ class TestRenderer3D:
 class TestGeometryExtractorIntegration:
     """Integration tests requiring ETABS connection."""
     
+    @open_etabs_file('shayesteh.EDB')
     def test_extract_frames(self):
         """Test frame extraction from real ETABS model."""
-        pytest.importorskip("etabs_api")
-        from test.shayesteh import get_etabs
-        
-        etabs = get_etabs()
-        assert etabs is not None
-        
         extractor = GeometryExtractor(etabs.SapModel, etabs)
         frames = extractor._extract_frames(GeometryExtractor.DEFAULT_COLORS)
         
@@ -186,14 +186,9 @@ class TestGeometryExtractorIntegration:
             assert hasattr(frame, 'end')
             assert hasattr(frame, 'color')
     
+    @open_etabs_file('shayesteh.EDB')
     def test_extract_areas(self):
         """Test area extraction from real ETABS model."""
-        pytest.importorskip("etabs_api")
-        from test.shayesteh import get_etabs
-        
-        etabs = get_etabs()
-        assert etabs is not None
-        
         extractor = GeometryExtractor(etabs.SapModel, etabs)
         areas = extractor._extract_areas(GeometryExtractor.DEFAULT_COLORS)
         
@@ -206,14 +201,9 @@ class TestGeometryExtractorIntegration:
             assert len(area.vertices) >= 3
             assert hasattr(area, 'color')
     
+    @open_etabs_file('shayesteh.EDB')
     def test_extract_all(self):
         """Test complete geometry extraction."""
-        pytest.importorskip("etabs_api")
-        from test.shayesteh import get_etabs
-        
-        etabs = get_etabs()
-        assert etabs is not None
-        
         extractor = GeometryExtractor(etabs.SapModel, etabs)
         geometry = extractor.extract_all()
         
@@ -228,14 +218,9 @@ class TestGeometryExtractorIntegration:
 class TestRenderer3DIntegration:
     """Integration tests for rendering with real ETABS data."""
     
+    @open_etabs_file('shayesteh.EDB')
     def test_render_geometry(self):
         """Test rendering with real ETABS geometry."""
-        pytest.importorskip("etabs_api")
-        from test.shayesteh import get_etabs
-        
-        etabs = get_etabs()
-        assert etabs is not None
-        
         extractor = GeometryExtractor(etabs.SapModel, etabs)
         renderer = Renderer3D()
         
@@ -249,14 +234,9 @@ class TestRenderer3DIntegration:
 class TestVisualizationAPI:
     """Integration tests for public Visualization API."""
     
+    @open_etabs_file('shayesteh.EDB')
     def test_export_3d_view(self):
         """Test single view export."""
-        pytest.importorskip("etabs_api")
-        from test.shayesteh import get_etabs
-        
-        etabs = get_etabs()
-        assert etabs is not None
-        
         with tempfile.TemporaryDirectory() as tmpdir:
             output_path = Path(tmpdir) / 'test_view.png'
             
@@ -269,14 +249,9 @@ class TestVisualizationAPI:
             assert output_path.exists()
             assert output_path.stat().st_size > 0
     
+    @open_etabs_file('shayesteh.EDB')
     def test_export_3d_view_both(self):
         """Test dual view export."""
-        pytest.importorskip("etabs_api")
-        from test.shayesteh import get_etabs
-        
-        etabs = get_etabs()
-        assert etabs is not None
-        
         with tempfile.TemporaryDirectory() as tmpdir:
             result = etabs.visualization.export_3d_view_both(
                 output_dir=tmpdir,
@@ -293,17 +268,9 @@ class TestVisualizationAkhonzadeh:
     """Integration tests with akhonzadeh real model."""
     
     @pytest.mark.integration
+    @open_etabs_file('akhonzadeh.EDB')
     def test_akhonzadeh_perspective_export(self):
         """Test 3D perspective view export with akhonzadeh model."""
-        pytest.importorskip("etabs_api")
-        from src.etabs_api.etabs_obj import EtabsModel
-        
-        model_path = Path(__file__).parent / 'files' / 'akhonzadeh.EDB'
-        assert model_path.exists(), f"Model file not found: {model_path}"
-        
-        etabs = EtabsModel(attach_to_instance=True, backup=False)
-        etabs.SapModel.File.OpenFile(str(model_path))
-        
         with tempfile.TemporaryDirectory() as tmpdir:
             output_path = Path(tmpdir) / 'akhonzadeh_perspective.png'
             etabs.visualization.export_3d_view(
@@ -316,17 +283,9 @@ class TestVisualizationAkhonzadeh:
             assert output_path.stat().st_size > 0
     
     @pytest.mark.integration
+    @open_etabs_file('akhonzadeh.EDB')
     def test_akhonzadeh_orthographic_export(self):
         """Test 3D orthographic view export with akhonzadeh model."""
-        pytest.importorskip("etabs_api")
-        from src.etabs_api.etabs_obj import EtabsModel
-        
-        model_path = Path(__file__).parent / 'files' / 'akhonzadeh.EDB'
-        assert model_path.exists(), f"Model file not found: {model_path}"
-        
-        etabs = EtabsModel(attach_to_instance=True, backup=False)
-        etabs.SapModel.File.OpenFile(str(model_path))
-        
         with tempfile.TemporaryDirectory() as tmpdir:
             output_path = Path(tmpdir) / 'akhonzadeh_orthographic.png'
             etabs.visualization.export_3d_view(
@@ -339,17 +298,9 @@ class TestVisualizationAkhonzadeh:
             assert output_path.stat().st_size > 0
     
     @pytest.mark.integration
+    @open_etabs_file('akhonzadeh.EDB')
     def test_akhonzadeh_both_views_export(self):
         """Test dual view export with akhonzadeh model."""
-        pytest.importorskip("etabs_api")
-        from src.etabs_api.etabs_obj import EtabsModel
-        
-        model_path = Path(__file__).parent / 'files' / 'akhonzadeh.EDB'
-        assert model_path.exists(), f"Model file not found: {model_path}"
-        
-        etabs = EtabsModel(attach_to_instance=True, backup=False)
-        etabs.SapModel.File.OpenFile(str(model_path))
-        
         with tempfile.TemporaryDirectory() as tmpdir:
             result = etabs.visualization.export_3d_view_both(
                 output_dir=tmpdir,
