@@ -31,3 +31,21 @@ df = etabs.database.read(table_key, to_dataframe=True)
 etabs.database.write(table_key=table_key, data=df)
 ```
 
+## 3D visualization
+
+Export a 3D view of the model (frames + areas) as a white-background PNG/JPG, in perspective or orthographic projection:
+
+```python
+etabs.visualization.export_3d_view(
+    output_path='model_3d.png',
+    view_mode='perspective',  # or 'orthographic'
+    dpi=300,
+)
+
+# Or export both views at once
+etabs.visualization.export_3d_view_both(output_dir='./visualizations/', dpi=300)
+```
+
+See [src/etabs_api/visualization/README.md](src/etabs_api/visualization/README.md) for details (color overrides, architecture).
+
+
