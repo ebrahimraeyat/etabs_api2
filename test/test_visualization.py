@@ -7,13 +7,12 @@ Includes unit tests (no ETABS required) and integration tests (requires ETABS).
 import sys
 from pathlib import Path
 import pytest
-import tempfile
 import numpy as np
 
 etabs_api_path = Path(__file__).parent.parent / 'src'
 sys.path.insert(0, str(etabs_api_path))
 
-from shayesteh import etabs, open_etabs_file
+from shayesteh import etabs, open_etabs_file, get_temp_filepath
 from src.etabs_api.visualization.geometry_extractor import GeometryExtractor, Box3D, Polygon3D
 from src.etabs_api.visualization.renderer_3d import Renderer3D
 
@@ -162,9 +161,8 @@ class TestRenderer3D:
         renderer = Renderer3D()
         
         with pytest.raises(ValueError, match="No figure rendered yet"):
-            with tempfile.TemporaryDirectory() as tmpdir:
-                output_path = Path(tmpdir) / 'test.png'
-                renderer.render_to_image(str(output_path))
+            output_path = get_temp_filepath(suffix='png', filename='test')
+            renderer.render_to_image(str(output_path))
 
 
 @pytest.mark.integration
@@ -237,31 +235,30 @@ class TestVisualizationAPI:
     @open_etabs_file('shayesteh.EDB')
     def test_export_3d_view(self):
         """Test single view export."""
-        with tempfile.TemporaryDirectory() as tmpdir:
-            output_path = Path(tmpdir) / 'test_view.png'
-            
-            etabs.visualization.export_3d_view(
-                str(output_path),
-                view_mode='perspective',
-                dpi=72,
-            )
-            
-            assert output_path.exists()
-            assert output_path.stat().st_size > 0
+        output_path = get_temp_filepath(suffix='png', filename='test_view')
+        
+        etabs.visualization.export_3d_view(
+            str(output_path),
+            view_mode='perspective',
+            dpi=72,
+        )
+        
+        assert output_path.exists()
+        assert output_path.stat().st_size > 0
     
     @open_etabs_file('shayesteh.EDB')
     def test_export_3d_view_both(self):
         """Test dual view export."""
-        with tempfile.TemporaryDirectory() as tmpdir:
-            result = etabs.visualization.export_3d_view_both(
-                output_dir=tmpdir,
-                dpi=72,
-            )
-            
-            assert 'perspective' in result
-            assert 'orthographic' in result
-            assert Path(result['perspective']).exists()
-            assert Path(result['orthographic']).exists()
+        output_dir = get_temp_filepath(filename='test_view_both').parent
+        result = etabs.visualization.export_3d_view_both(
+            output_dir=str(output_dir),
+            dpi=72,
+        )
+        
+        assert 'perspective' in result
+        assert 'orthographic' in result
+        assert Path(result['perspective']).exists()
+        assert Path(result['orthographic']).exists()
 
 
 class TestVisualizationAkhonzadeh:
@@ -271,45 +268,43 @@ class TestVisualizationAkhonzadeh:
     @open_etabs_file('akhonzadeh.EDB')
     def test_akhonzadeh_perspective_export(self):
         """Test 3D perspective view export with akhonzadeh model."""
-        with tempfile.TemporaryDirectory() as tmpdir:
-            output_path = Path(tmpdir) / 'akhonzadeh_perspective.png'
-            etabs.visualization.export_3d_view(
-                str(output_path),
-                view_mode='perspective',
-                dpi=100,
-            )
-            
-            assert output_path.exists()
-            assert output_path.stat().st_size > 0
+        output_path = get_temp_filepath(suffix='png', filename='akhonzadeh_perspective')
+        etabs.visualization.export_3d_view(
+            str(output_path),
+            view_mode='perspective',
+            dpi=100,
+        )
+        
+        assert output_path.exists()
+        assert output_path.stat().st_size > 0
     
     @pytest.mark.integration
     @open_etabs_file('akhonzadeh.EDB')
     def test_akhonzadeh_orthographic_export(self):
         """Test 3D orthographic view export with akhonzadeh model."""
-        with tempfile.TemporaryDirectory() as tmpdir:
-            output_path = Path(tmpdir) / 'akhonzadeh_orthographic.png'
-            etabs.visualization.export_3d_view(
-                str(output_path),
-                view_mode='orthographic',
-                dpi=100,
-            )
-            
-            assert output_path.exists()
-            assert output_path.stat().st_size > 0
+        output_path = get_temp_filepath(suffix='png', filename='akhonzadeh_orthographic')
+        etabs.visualization.export_3d_view(
+            str(output_path),
+            view_mode='orthographic',
+            dpi=100,
+        )
+        
+        assert output_path.exists()
+        assert output_path.stat().st_size > 0
     
     @pytest.mark.integration
     @open_etabs_file('akhonzadeh.EDB')
     def test_akhonzadeh_both_views_export(self):
         """Test dual view export with akhonzadeh model."""
-        with tempfile.TemporaryDirectory() as tmpdir:
-            result = etabs.visualization.export_3d_view_both(
-                output_dir=tmpdir,
-                dpi=100,
-            )
-            
-            assert 'perspective' in result
-            assert 'orthographic' in result
-            assert Path(result['perspective']).exists()
-            assert Path(result['orthographic']).exists()
-            assert Path(result['perspective']).stat().st_size > 0
-            assert Path(result['orthographic']).stat().st_size > 0
+        output_dir = get_temp_filepath(filename='akhonzadeh_both').parent
+        result = etabs.visualization.export_3d_view_both(
+            output_dir=str(output_dir),
+            dpi=100,
+        )
+        
+        assert 'perspective' in result
+        assert 'orthographic' in result
+        assert Path(result['perspective']).exists()
+        assert Path(result['orthographic']).exists()
+        assert Path(result['perspective']).stat().st_size > 0
+        assert Path(result['orthographic']).stat().st_size > 0
