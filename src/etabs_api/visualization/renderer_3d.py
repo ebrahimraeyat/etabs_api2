@@ -47,6 +47,8 @@ class Renderer3D:
         self.fig = None
         self.ax = None
         self._drawn_types = set()  # Track drawn types for legend
+        self._bounds_min = None  # Track data bounds for equal aspect ratio
+        self._bounds_max = None
     
     def set_view_mode(self, mode: Literal['perspective', 'orthographic'] = 'perspective'):
         """
@@ -69,8 +71,10 @@ class Renderer3D:
         Returns:
             matplotlib.figure.Figure instance
         """
-        # Reset drawn types for new render
+        # Reset drawn types and bounds for new render
         self._drawn_types = set()
+        self._bounds_min = None
+        self._bounds_max = None
         
         # Create figure with 3D axis
         self.fig = plt.figure(figsize=(self.fig_width, self.fig_height), dpi=self.dpi)
@@ -116,6 +120,7 @@ class Renderer3D:
         for frame in frames:
             start = np.array(frame.start)
             end = np.array(frame.end)
+            self._update_bounds(np.vstack([start, end]))
             
             # Draw as a line segment (simple representation)
             # For volumetric representation, we'd need to draw boxes around the line
@@ -137,6 +142,7 @@ class Renderer3D:
             
             # Convert vertices to numpy array for easier manipulation
             vertices = np.array(area.vertices, dtype=float)
+            self._update_bounds(vertices)
             
             # Poly3DCollection expects a list of polygons (lists of vertices)
             # Each vertex should be a tuple or array of (x, y, z)
@@ -161,6 +167,22 @@ class Renderer3D:
         else:  # orthographic
             self.ax.view_init(elev=0, azim=0)  # Top-down orthographic
     
+    def _update_bounds(self, points: np.ndarray):
+        """Expand the tracked X/Y/Z bounds to include the given points."""
+        pmin = points.min(axis=0)
+        pmax = points.max(axis=0)
+        if self._bounds_min is None:
+            self._bounds_min, self._bounds_max = pmin, pmax
+        else:
+            self._bounds_min = np.minimum(self._bounds_min, pmin)
+            self._bounds_max = np.maximum(self._bounds_max, pmax)
+    
     def _configure_axes(self):
-        """Hide axes, ticks, and panes so only the 3D model is visible."""
+        """Hide axes/ticks/panes and enforce equal X/Y/Z scale so the model isn't distorted."""
         self.ax.set_axis_off()
+        
+        if self._bounds_min is not None:
+            extents = self._bounds_max - self._bounds_min
+            # Avoid a zero-size axis (e.g. perfectly flat/degenerate model)
+            extents = np.where(extents > 0, extents, 1.0)
+            self.ax.set_box_aspect(tuple(extents.tolist()))  # equal real-world X/Y/Z proportions
