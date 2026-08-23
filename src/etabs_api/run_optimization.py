@@ -92,7 +92,10 @@ def _validate_bounds(ub: Any, lb: Any) -> None:
 
 def _build_etabs_object(model_path: Optional[str], software: str, attach: bool):
     # Import locally so this script can be used outside FreeCAD too (if needed)
-    import etabs_obj
+    try:
+        from . import etabs_obj
+    except ImportError:
+        import etabs_obj
 
     if attach:
         etabs = etabs_obj.EtabsModel(attach_to_instance=True, backup=False, software=software)
