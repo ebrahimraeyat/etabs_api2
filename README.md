@@ -107,7 +107,12 @@ config = GroupedConcreteOptimizationConfig(
             "column_dimensions",
             ("C1",),
             {"width": (500, 550, 600), "height": (500, 550, 600)},
-            allowed_combinations=((500, 500), (550, 550), (600, 600)),
+            allowed_combination_parameters=("width", "height"),
+            allowed_combinations=(
+                (500, 500),
+                (550, 550),
+                (600, 600),
+            ),
         ),
         PropertyGroup(
             "column_rebar",
@@ -117,7 +122,17 @@ config = GroupedConcreteOptimizationConfig(
                 "bars_2dir": (3, 4, 5),
                 "bars_3dir": (3, 4, 5),
             },
-            allowed_combinations=((20, 3, 3), (20, 4, 4), (25, 4, 4), (25, 5, 5)),
+            allowed_combination_parameters=(
+                "longitudinal_bar_size",
+                "bars_2dir",
+                "bars_3dir",
+            ),
+            allowed_combinations=(
+                (20, 3, 3),
+                (20, 4, 4),
+                (25, 4, 4),
+                (25, 5, 5),
+            ),
         ),
     ),
 )

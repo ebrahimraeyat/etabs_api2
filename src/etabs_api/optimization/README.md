@@ -29,8 +29,10 @@ group defines one or more property catalogs.
 
 - With no `allowed_combinations`, all combinations of the property catalogs
     participate in optimization.
-- With non-empty `allowed_combinations`, only those tuples participate. Invalid
-    combinations are never sent to ETABS.
+- With non-empty `allowed_combinations`, only those tuples participate.
+    `allowed_combination_parameters` names their values in order and must
+    contain exactly the group's property names. Invalid combinations are never
+    sent to ETABS.
 - Properties absent from all groups remain fixed at the value in the member's
     `defaults`. If a property is also absent from `defaults`, the applicator can
     leave the current ETABS value unchanged.
@@ -280,7 +282,13 @@ config = GroupedConcreteOptimizationConfig(
                 "width": (450, 500, 550, 600),
                 "height": (450, 500, 550, 600),
             },
-            allowed_combinations=((450, 450), (500, 500), (550, 550), (600, 600)),
+            allowed_combination_parameters=("width", "height"),
+            allowed_combinations=(
+                (450, 450),
+                (500, 500),
+                (550, 550),
+                (600, 600),
+            ),
         ),
         PropertyGroup("column_concrete", COLUMN_NAMES, {"concrete_fc": (30, 40)}),
         PropertyGroup("column_rebar_fy", COLUMN_NAMES, {"rebar_fy": (400, 500)}),
@@ -292,6 +300,11 @@ config = GroupedConcreteOptimizationConfig(
                 "bars_2dir": (3, 4, 5),
                 "bars_3dir": (3, 4, 5),
             },
+            allowed_combination_parameters=(
+                "longitudinal_bar_size",
+                "bars_2dir",
+                "bars_3dir",
+            ),
             allowed_combinations=(
                 (20, 3, 3),
                 (20, 4, 4),

@@ -84,7 +84,11 @@ def test_grouped_config_decodes_independent_and_coupled_properties():
                 "column_dimensions",
                 ("C1",),
                 {"width": (450, 500), "height": (500, 550)},
-                allowed_combinations=((450, 500), (500, 550)),
+                allowed_combination_parameters=("height", "width"),
+                allowed_combinations=(
+                    (500, 450),
+                    (550, 500),
+                ),
             ),
             PropertyGroup("column_bars_2", ("C1",), {"bars_2dir": (3, 4)}),
             PropertyGroup("column_bars_3", ("C1",), {"bars_3dir": (4, 5)}),
@@ -172,5 +176,29 @@ def test_property_group_rejects_unknown_values_in_allowed_combinations():
             "beam_dimensions",
             ("B1",),
             {"width": (300, 350), "height": (500, 550)},
+            allowed_combination_parameters=("width", "height"),
             allowed_combinations=((300, 600),),
+        )
+
+
+@pytest.mark.unit
+def test_property_group_rejects_missing_or_extra_combination_parameters():
+    with pytest.raises(ValueError, match=r"missing=\['height'\], extra=\['depth'\]"):
+        PropertyGroup(
+            "beam_dimensions",
+            ("B1",),
+            {"width": (300, 350), "height": (500, 550)},
+            allowed_combination_parameters=("width", "depth"),
+            allowed_combinations=((300, 500),),
+        )
+
+
+@pytest.mark.unit
+def test_property_group_requires_parameters_with_allowed_combinations():
+    with pytest.raises(ValueError, match="allowed_combination_parameters must be defined"):
+        PropertyGroup(
+            "beam_dimensions",
+            ("B1",),
+            {"width": (300, 350), "height": (500, 550)},
+            allowed_combinations=((300, 500),),
         )

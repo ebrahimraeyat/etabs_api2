@@ -108,6 +108,7 @@ class PropertyGroup:
     name: str
     members: tuple[str, ...]
     properties: Mapping[str, tuple[Any, ...]]
+    allowed_combination_parameters: tuple[str, ...] = ()
     allowed_combinations: tuple[tuple[Any, ...], ...] | None = None
 
     def __post_init__(self) -> None:
@@ -127,12 +128,33 @@ class PropertyGroup:
                 )
             for value in choices:
                 _validate_property_value(property_name, value)
-        for choice in self.allowed_combinations or ():
-            if len(choice) != len(self.properties):
+        if len(self.allowed_combination_parameters) != len(set(self.allowed_combination_parameters)):
+            raise ValueError("allowed_combination_parameters must be unique")
+        if self.allowed_combinations and not self.allowed_combination_parameters:
+            raise ValueError(
+                "allowed_combination_parameters must be defined when allowed_combinations is used"
+            )
+        if self.allowed_combination_parameters and not self.allowed_combinations:
+            raise ValueError(
+                "allowed_combinations must be defined when allowed_combination_parameters is used"
+            )
+        parameter_names = set(self.allowed_combination_parameters)
+        property_names = set(self.properties)
+        if self.allowed_combination_parameters and parameter_names != property_names:
+            missing = sorted(property_names - parameter_names)
+            extra = sorted(parameter_names - property_names)
+            raise ValueError(
+                f"allowed_combination_parameters in {self.name!r} must contain exactly the "
+                f"group properties; missing={missing}, extra={extra}"
+            )
+        for combination in self.allowed_combinations or ():
+            if len(combination) != len(self.allowed_combination_parameters):
                 raise ValueError(
-                    f"Each allowed combination in {self.name!r} must match the number of properties"
+                    f"Each allowed combination in {self.name!r} must match the number of "
+                    "allowed_combination_parameters"
                 )
-            for (property_name, choices), value in zip(self.properties.items(), choice):
+            for property_name, value in zip(self.allowed_combination_parameters, combination):
+                choices = self.properties[property_name]
                 if value not in choices:
                     raise ValueError(
                         f"Value {value!r} in allowed combinations is not a choice for "
@@ -142,7 +164,14 @@ class PropertyGroup:
     @property
     def choices(self) -> tuple[tuple[Any, ...], ...]:
         if self.allowed_combinations:
-            return self.allowed_combinations
+            parameter_indexes = {
+                property_name: index
+                for index, property_name in enumerate(self.allowed_combination_parameters)
+            }
+            return tuple(
+                tuple(combination[parameter_indexes[property_name]] for property_name in self.properties)
+                for combination in self.allowed_combinations
+            )
         return tuple(product(*self.properties.values()))
 
 
