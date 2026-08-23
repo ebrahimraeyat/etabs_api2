@@ -86,11 +86,30 @@ def test_concrete_objective_separates_hard_violation_from_material_score():
     assert fitness.hard_violation == 1
     assert fitness.feasible is False
 
+    record = objective.records[0]
+    assert record.design["B1.section"] == (500, 300)
+    assert record.feasible is False
+    assert record.score == 80
+    assert record.control_results["user_hard_check"] == {
+        "value": 1.5,
+        "limit": 1,
+        "ratio": 1.5,
+        "passed": False,
+        "policy": "hard",
+        "penalty_weight": 2,
+        "violation": 0.5,
+        "weighted_violation": 1.0,
+        "details": {},
+    }
+    assert record.as_dict()["hard_violation"] == 1
+    assert record.as_dict()["controls"]["user_hard_check"]["passed"] is False
+
 
 @pytest.mark.unit
 def test_concrete_optimization_selects_lowest_rebar_feasible_design():
     config = _config()
     evaluator_calls = 0
+    progress_records = []
 
     def evaluator(design):
         nonlocal evaluator_calls
@@ -105,6 +124,7 @@ def test_concrete_optimization_selects_lowest_rebar_feasible_design():
         config,
         evaluator,
         settings=OptimizationSettings(population_size=8, max_iterations=8, seed=5),
+        evaluation_callback=progress_records.append,
     )
 
     assert result.best_design == {
@@ -114,6 +134,10 @@ def test_concrete_optimization_selects_lowest_rebar_feasible_design():
     assert result.best_evaluation.rebar_quantity == 105
     assert result.optimization.evaluations <= 6
     assert evaluator_calls == result.optimization.evaluations
+    assert len(result.evaluation_records) == result.optimization.evaluations
+    assert progress_records == result.evaluation_records
+    assert result.best_record.design == result.best_design
+    assert result.best_record.evaluation is result.best_evaluation
 
 
 @pytest.mark.unit

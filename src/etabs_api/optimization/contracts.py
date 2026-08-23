@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from numbers import Integral
 from typing import Any, Callable, Literal, Mapping
 
 import numpy as np
@@ -32,6 +33,8 @@ class QuantityResult:
             raise ValueError("Material quantities must be finite")
         if self.rebar_quantity < 0 or self.concrete_quantity < 0:
             raise ValueError("Material quantities cannot be negative")
+        if not isinstance(self.design_failures, Integral) or isinstance(self.design_failures, bool):
+            raise TypeError("design_failures must be an integer")
         if self.design_failures < 0:
             raise ValueError("design_failures cannot be negative")
 
@@ -75,6 +78,8 @@ class ControlSpec:
     def __post_init__(self) -> None:
         if not self.name:
             raise ValueError("Control name cannot be empty")
+        if not callable(self.callback):
+            raise TypeError("Control callback must be callable")
         if self.policy not in ("soft", "hard"):
             raise ValueError("Control policy must be 'soft' or 'hard'")
         if not np.isfinite(self.penalty_weight) or self.penalty_weight <= 0:
@@ -86,6 +91,14 @@ class EvaluatedControl:
     result: ControlResult
     policy: ControlPolicy
     penalty_weight: float
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.result, ControlResult):
+            raise TypeError("Evaluated control result must be ControlResult")
+        if self.policy not in ("soft", "hard"):
+            raise ValueError("Control policy must be 'soft' or 'hard'")
+        if not np.isfinite(self.penalty_weight) or self.penalty_weight <= 0:
+            raise ValueError("Control penalty_weight must be positive and finite")
 
     @property
     def weighted_violation(self) -> float:

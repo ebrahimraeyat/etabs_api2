@@ -52,6 +52,8 @@ See [src/etabs_api/visualization/README.md](src/etabs_api/visualization/README.m
 
 The internal optimizer uses discrete catalogs for section and reinforcement choices. It does not require the external `DGBM.py` file.
 
+See [src/etabs_api/optimization/README.md](src/etabs_api/optimization/README.md) for a complete ETABS execution example, project callback structure, DGBM configuration, and GUI integration notes.
+
 Install the optional LightGBM dependency to use DGBM screening:
 
 ```bash
@@ -173,13 +175,25 @@ evaluator = ETABSConcreteEvaluator(
     cancel_requested=lambda: cancelled,
     progress_callback=lambda design, evaluation: update_ui(design, evaluation),
 )
+
+result = run_concrete_optimization(
+    config,
+    evaluator,
+    evaluation_callback=lambda record: update_results_table(record.as_dict()),
+)
+
+best_snapshot = result.best_record.as_dict()
 ```
 
 The evaluator runs one analysis and concrete design per uncached candidate.
 Control callbacks run afterward and should only read results. Use
 `context.cache` to share expensive table reads between callbacks. Hard controls
 use feasibility-first ranking; soft controls add their weighted violation to
-the configured objective penalty.
+the configured objective penalty. The evaluator-level `progress_callback`
+runs immediately after ETABS result collection. The optimization-level
+`evaluation_callback` receives an `EvaluationRecord` after scoring, including
+feasibility, penalties, control details, and the decoded design. Cached
+candidates do not generate duplicate evaluation records.
 
 To enable LightGBM screening while preserving periodic real ETABS evaluations:
 

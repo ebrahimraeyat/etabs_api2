@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from numbers import Integral
 from typing import Any, Callable, Mapping, Optional
 
 import numpy as np
@@ -21,13 +22,68 @@ class ConcreteEvaluation:
     details: Mapping[str, Any] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
+        if not np.isfinite(self.rebar_quantity) or not np.isfinite(self.concrete_quantity):
+            raise ValueError("Material quantities must be finite")
         if self.rebar_quantity < 0 or self.concrete_quantity < 0:
             raise ValueError("Material quantities cannot be negative")
+        if not isinstance(self.design_failures, Integral) or isinstance(self.design_failures, bool):
+            raise TypeError("design_failures must be an integer")
         if self.design_failures < 0:
             raise ValueError("design_failures cannot be negative")
 
 
 ConcreteEvaluator = Callable[[Mapping[str, Any]], ConcreteEvaluation]
+
+
+@dataclass(frozen=True)
+class EvaluationRecord:
+    design: Mapping[str, Any]
+    evaluation: ConcreteEvaluation
+    fitness: FitnessValue
+
+    @property
+    def feasible(self) -> bool:
+        return self.fitness.feasible
+
+    @property
+    def score(self) -> float:
+        return self.fitness.value
+
+    @property
+    def control_results(self) -> dict[str, dict[str, Any]]:
+        return {
+            name: {
+                "value": control.result.value,
+                "limit": control.result.limit,
+                "ratio": control.result.ratio,
+                "passed": control.result.passed,
+                "policy": control.policy,
+                "penalty_weight": control.penalty_weight,
+                "violation": control.result.violation,
+                "weighted_violation": control.weighted_violation,
+                "details": dict(control.result.details),
+            }
+            for name, control in self.evaluation.controls.items()
+        }
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "design": dict(self.design),
+            "rebar_quantity": self.evaluation.rebar_quantity,
+            "concrete_quantity": self.evaluation.concrete_quantity,
+            "design_failures": self.evaluation.design_failures,
+            "objective": self.fitness.objective,
+            "soft_penalty": self.fitness.soft_penalty,
+            "hard_violation": self.fitness.hard_violation,
+            "score": self.score,
+            "feasible": self.feasible,
+            "controls": self.control_results,
+            "control_ratios": dict(self.evaluation.control_ratios),
+            "details": dict(self.evaluation.details),
+        }
+
+
+EvaluationCallback = Callable[[EvaluationRecord], None]
 
 
 class ConcreteObjective:
@@ -36,11 +92,14 @@ class ConcreteObjective:
         config: ConcreteOptimizationConfig,
         evaluator: ConcreteEvaluator,
         design_space: Optional[DesignSpace] = None,
+        evaluation_callback: Optional[EvaluationCallback] = None,
     ) -> None:
         self.config = config
         self.evaluator = evaluator
         self.design_space = design_space or config.design_space()
+        self.evaluation_callback = evaluation_callback
         self.evaluations: list[tuple[dict[str, Any], ConcreteEvaluation, float]] = []
+        self.records: list[EvaluationRecord] = []
 
     def __call__(self, candidate: np.ndarray) -> ObjectiveResult:
         design = self.design_space.decode(candidate)
@@ -78,11 +137,19 @@ class ConcreteObjective:
         score = base_score + soft_penalty
         self.evaluations.append((design, evaluation, score))
         if has_hard_controls:
-            return FitnessValue(
+            fitness = FitnessValue(
                 objective=base_score,
                 soft_penalty=soft_penalty,
                 hard_violation=hard_violation,
             )
+        else:
+            fitness = FitnessValue(objective=base_score, soft_penalty=soft_penalty)
+        record = EvaluationRecord(design, evaluation, fitness)
+        self.records.append(record)
+        if self.evaluation_callback is not None:
+            self.evaluation_callback(record)
+        if has_hard_controls:
+            return fitness
         return score
 
 
@@ -92,6 +159,15 @@ class ConcreteOptimizationResult:
     best_design: dict[str, Any]
     best_evaluation: ConcreteEvaluation
     evaluation_history: list[tuple[dict[str, Any], ConcreteEvaluation, float]]
+    evaluation_records: list[EvaluationRecord] = field(default_factory=list)
+
+    @property
+    def best_record(self) -> EvaluationRecord:
+        return next(
+            record
+            for record in reversed(self.evaluation_records)
+            if record.design == self.best_design
+        )
 
 
 def run_concrete_optimization(
@@ -101,9 +177,15 @@ def run_concrete_optimization(
     algorithm: str = "SOS",
     settings: Optional[OptimizationSettings] = None,
     dgbm_settings: Optional[DGBMSettings] = None,
+    evaluation_callback: Optional[EvaluationCallback] = None,
 ) -> ConcreteOptimizationResult:
     design_space = config.design_space()
-    objective = ConcreteObjective(config, evaluator, design_space)
+    objective = ConcreteObjective(
+        config,
+        evaluator,
+        design_space,
+        evaluation_callback=evaluation_callback,
+    )
     algorithm = algorithm.upper()
     if algorithm == "SOS":
         if dgbm_settings is not None:
@@ -140,4 +222,5 @@ def run_concrete_optimization(
         best_design=best_design,
         best_evaluation=best_evaluation,
         evaluation_history=objective.evaluations,
+        evaluation_records=objective.records,
     )

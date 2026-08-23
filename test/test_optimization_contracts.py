@@ -1,6 +1,6 @@
 import pytest
 
-from etabs_api.optimization import ControlResult, ControlSpec, QuantityResult
+from etabs_api.optimization import ControlResult, ControlSpec, EvaluatedControl, QuantityResult
 
 
 @pytest.mark.unit
@@ -23,3 +23,9 @@ def test_callback_contracts_reject_invalid_configuration():
         ControlResult(value=1, limit=0)
     with pytest.raises(ValueError, match="policy"):
         ControlSpec("check", lambda context: ControlResult(1, 1), policy="advisory")
+    with pytest.raises(TypeError, match="integer"):
+        QuantityResult(rebar_quantity=1, design_failures=0.5)
+    with pytest.raises(TypeError, match="callable"):
+        ControlSpec("check", None)
+    with pytest.raises(ValueError, match="penalty_weight"):
+        EvaluatedControl(ControlResult(1, 1), policy="soft", penalty_weight=0)

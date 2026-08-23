@@ -19,6 +19,8 @@ from .dgbm import DGBMSettings, dgbm
 from .etabs_evaluator import ETABSConcreteEvaluator
 from .objective import (
 	ConcreteEvaluation,
+	EvaluationCallback,
+	EvaluationRecord,
 	ConcreteObjective,
 	ConcreteOptimizationResult,
 	run_concrete_optimization,
@@ -39,6 +41,8 @@ __all__ = [
 	"FitnessValue",
 	"ObjectiveWeights",
 	"ConcreteEvaluation",
+	"EvaluationCallback",
+	"EvaluationRecord",
 	"ConcreteObjective",
 	"ConcreteOptimizationResult",
 	"OptimizationResult",
