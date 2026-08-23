@@ -22,6 +22,8 @@ class Box3D:
         height: float,
         rotation: float,
         color: Tuple[float, float, float],
+        local2: Optional[Tuple[float, float, float]] = None,
+        local3: Optional[Tuple[float, float, float]] = None,
     ):
         self.name = name
         self.obj_type = obj_type
@@ -32,6 +34,10 @@ class Box3D:
         self.height = height
         self.rotation = rotation
         self.color = color  # RGB (0-1)
+        # Real cross-section orientation (direction cosines of local axes 2/3).
+        # None means the renderer falls back to a default orientation.
+        self.local2 = local2
+        self.local3 = local3
 
 
 class Polygon3D:
@@ -122,8 +128,8 @@ class GeometryExtractor:
         frames_list = []
         
         # GetAllFrames returns tuple:
-        # (count, names[], section_names[], heights[], widths[], tf[], tw[], ...,
-        #  x1[], y1[], z1[], x2[], y2[], z2[], ...)
+        # (count, names[], section_names[], story_names[], point1_names[], point2_names[],
+        #  x1[], y1[], z1[], x2[], y2[], z2[], angle[], ...)
         frame_data = self.SapModel.FrameObj.GetAllFrames()
         frame_count = frame_data[0]
         
@@ -132,8 +138,6 @@ class GeometryExtractor:
         
         frame_names = frame_data[1]
         section_names = frame_data[2]
-        heights = frame_data[3]
-        widths = frame_data[4]
         
         # Coordinate indices in the tuple: [6:9] = start, [9:12] = end
         x1_coords = frame_data[6]
@@ -143,9 +147,13 @@ class GeometryExtractor:
         y2_coords = frame_data[10]
         z2_coords = frame_data[11]
         
-        # Get frame properties (section dimensions, etc.)
+        # Real cross-section dimensions come from PropFrame.GetAllFrameProperties,
+        # keyed by section name: index 3 = T3 (depth/height), index 4 = T2 (width).
+        section_dims: Dict[str, Tuple[float, float]] = {}
         frame_props = self.SapModel.PropFrame.GetAllFrameProperties()
-        section_names_props = frame_props[1] if frame_props[0] > 0 else []
+        if frame_props[0] > 0:
+            for name, t3, t2 in zip(frame_props[1], frame_props[3], frame_props[4]):
+                section_dims[name] = (t2, t3)  # (width, height)
         
         for i in range(frame_count):
             frame_name = frame_names[i]
@@ -156,13 +164,16 @@ class GeometryExtractor:
             end = (x2_coords[i], y2_coords[i], z2_coords[i])
             
             # Get dimensions
-            width = widths[i] if section_name and i < len(widths) else 0.3
-            height = heights[i] if section_name and i < len(heights) else 0.3
+            width, height = section_dims.get(section_name, (0.3, 0.3))
             
-            # Get rotation angle
+            # Get real cross-section orientation (local axes 2/3 as global direction cosines)
             try:
-                rotation = self.SapModel.FrameObj.GetLocalAxes(frame_name)[0]
-            except:
+                matrix = self.SapModel.FrameObj.GetTransformationMatrix(frame_name, True)[0]
+                local2 = (matrix[3], matrix[4], matrix[5])
+                local3 = (matrix[6], matrix[7], matrix[8])
+                rotation = 0.0
+            except Exception:
+                local2 = local3 = None
                 rotation = 0.0
             
             # Get story label
@@ -192,6 +203,8 @@ class GeometryExtractor:
                 height=height,
                 rotation=rotation,
                 color=color,
+                local2=local2,
+                local3=local3,
             )
             frames_list.append(box)
         

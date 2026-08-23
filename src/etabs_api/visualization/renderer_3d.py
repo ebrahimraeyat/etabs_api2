@@ -116,23 +116,74 @@ class Renderer3D:
         self.fig.savefig(output_path, dpi=dpi_to_use, bbox_inches='tight', facecolor='white')
     
     def _draw_frames(self, frames):
-        """Draw frame objects (beams/columns/braces) as 3D line segments or boxes."""
+        """Draw frame objects (beams/columns/braces) as solid 3D boxes using their real cross-section dimensions."""
         for frame in frames:
-            start = np.array(frame.start)
-            end = np.array(frame.end)
+            start = np.array(frame.start, dtype=float)
+            end = np.array(frame.end, dtype=float)
             self._update_bounds(np.vstack([start, end]))
             
-            # Draw as a line segment (simple representation)
-            # For volumetric representation, we'd need to draw boxes around the line
-            self.ax.plot(
-                [start[0], end[0]],
-                [start[1], end[1]],
-                [start[2], end[2]],
-                color=frame.color,
-                linewidth=3,
+            local2, local3 = self._get_local_axes(frame)
+            half_w = frame.width / 2.0
+            half_h = frame.height / 2.0
+            w_offset = local2 * half_w
+            h_offset = local3 * half_h
+            
+            # 4 corners of the cross-section rectangle, at each end of the frame
+            corner_offsets = (w_offset + h_offset, -w_offset + h_offset, -w_offset - h_offset, w_offset - h_offset)
+            start_corners = [start + off for off in corner_offsets]
+            end_corners = [end + off for off in corner_offsets]
+            
+            # 2 end caps + 4 side faces = a closed rectangular prism
+            faces = [
+                start_corners,
+                end_corners,
+                [start_corners[0], start_corners[1], end_corners[1], end_corners[0]],
+                [start_corners[1], start_corners[2], end_corners[2], end_corners[1]],
+                [start_corners[2], start_corners[3], end_corners[3], end_corners[2]],
+                [start_corners[3], start_corners[0], end_corners[0], end_corners[3]],
+            ]
+            
+            collection = Poly3DCollection(
+                [[tuple(v) for v in face] for face in faces],
+                facecolor=frame.color,
+                edgecolor='none',
             )
+            self.ax.add_collection3d(collection)
             
             self._drawn_types.add(frame.obj_type)
+    
+    def _get_local_axes(self, frame):
+        """
+        Return unit local-2/local-3 vectors (cross-section width/height directions) for a frame.
+        
+        Uses the real ETABS local axes if available (frame.local2/local3), otherwise falls
+        back to a default orientation derived from the frame direction and rotation angle.
+        """
+        if frame.local2 is not None and frame.local3 is not None:
+            return np.array(frame.local2, dtype=float), np.array(frame.local3, dtype=float)
+        
+        direction = np.array(frame.end, dtype=float) - np.array(frame.start, dtype=float)
+        norm = np.linalg.norm(direction)
+        direction = direction / norm if norm > 0 else np.array([1.0, 0.0, 0.0])
+        
+        global_z = np.array([0.0, 0.0, 1.0])
+        if abs(np.dot(direction, global_z)) > 0.999:
+            # Vertical member (column): default local2 along global X
+            local2 = np.array([1.0, 0.0, 0.0])
+        else:
+            # Project global Z onto the plane perpendicular to the frame direction
+            local2 = global_z - np.dot(global_z, direction) * direction
+            local2 = local2 / np.linalg.norm(local2)
+        local3 = np.cross(direction, local2)
+        local3 = local3 / np.linalg.norm(local3)
+        
+        angle = np.radians(getattr(frame, 'rotation', 0.0) or 0.0)
+        if angle:
+            cos_a, sin_a = np.cos(angle), np.sin(angle)
+            rotate = lambda v: v * cos_a + np.cross(direction, v) * sin_a + direction * np.dot(direction, v) * (1 - cos_a)
+            local2, local3 = rotate(local2), rotate(local3)
+        
+        return local2, local3
     
     def _draw_areas(self, areas):
         """Draw area objects (floors/walls/openings) as filled 3D polygons."""
