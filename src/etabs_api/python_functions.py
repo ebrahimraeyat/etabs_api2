@@ -3,13 +3,10 @@ import os
 import sys
 import math
 import zipfile
-from typing import Iterable, Optional, Union
+from typing import Iterable, Union
 
 import pandas as pd
 import numpy as np
-
-
-DEFAULT_ZIP_EXTENSIONS = ('.EDB', '.docx', '.FDB', '.DWG', '.PDF')
 
 def flatten_list(nested_list):
     return [item for sublist in nested_list for item in (flatten_list(sublist) if isinstance(sublist, list) else [sublist])]
@@ -43,69 +40,63 @@ def get_temp_filepath(suffix='EDB', filename='test', random=False) -> Path:
 
 
 def zip_files(
-        folder_path: Union[str, Path, None]=None,
-        extensions: Optional[Iterable[str]]=None,
+    filenames: Union[str, Path, Iterable[Union[str, Path]], None]=None,
         etabs=None,
         prefix: str='',
         suffix: str='',
         output_path: Union[str, Path, None]=None,
-        recursive: bool=False,
         ) -> Path:
     '''
-    Zip files with selected extensions in a folder.
+    Zip selected files.
 
-    If folder_path is None, etabs must be provided and the folder of the
-    current ETABS model will be used.
+    Relative filenames are resolved from the current ETABS model folder when etabs is provided.
     '''
-    if extensions is None:
-        extensions = DEFAULT_ZIP_EXTENSIONS
-    if isinstance(extensions, str):
-        extensions = [extensions]
-    normalized_extensions = set()
-    for ext in extensions:
-        ext = str(ext).strip().lower()
-        if not ext:
-            continue
-        normalized_extensions.add(ext if ext.startswith('.') else f'.{ext}')
+    if filenames is None:
+        raise ValueError('filenames must be provided.')
+    if isinstance(filenames, (str, Path)):
+        filenames = [filenames]
 
     model_path = None
-    if folder_path is None:
-        if etabs is None:
-            raise ValueError('folder_path must be provided when etabs is None.')
+    base_folder = None
+    if etabs is not None:
         model_filename = etabs.SapModel.GetModelFilename()
         if not model_filename:
             raise ValueError('ETABS model file path is empty.')
         model_path = Path(model_filename)
-        folder = model_path.parent
-    else:
-        folder = Path(folder_path)
+        base_folder = model_path.parent
 
-    if not folder.is_dir():
-        raise FileNotFoundError(f'Folder does not exist: {folder}')
+    selected_files = []
+    for filename in filenames:
+        file_path = Path(filename)
+        if not file_path.is_absolute() and base_folder is not None:
+            file_path = base_folder / file_path
+        if not file_path.is_file():
+            raise FileNotFoundError(f'File does not exist: {file_path}')
+        selected_files.append(file_path)
+
+    if not selected_files:
+        raise ValueError('filenames must include at least one file.')
 
     if output_path is None:
-        archive_stem = model_path.stem if model_path is not None else folder.name
-        output_path = folder / f'{prefix}{archive_stem}{suffix}.zip'
+        archive_stem = model_path.stem if model_path is not None else selected_files[0].parent.name
+        output_file = selected_files[0].parent / f'{prefix}{archive_stem}{suffix}.zip'
     else:
-        output_path = Path(output_path)
-        if output_path.suffix.lower() != '.zip':
-            output_path = output_path.with_suffix('.zip')
-    output_path.parent.mkdir(parents=True, exist_ok=True)
+        output_file = Path(output_path)
+        if output_file.suffix.lower() != '.zip':
+            output_file = output_file.with_suffix('.zip')
+    output_file.parent.mkdir(parents=True, exist_ok=True)
 
-    files = folder.rglob('*') if recursive else folder.iterdir()
-    matched_files = sorted(
-        file_path
-        for file_path in files
-        if file_path.is_file()
-        and file_path.suffix.lower() in normalized_extensions
-        and file_path.resolve() != output_path.resolve()
-    )
+    with zipfile.ZipFile(output_file, 'w', compression=zipfile.ZIP_DEFLATED) as archive:
+        for file_path in selected_files:
+            if file_path.resolve() == output_file.resolve():
+                continue
+            try:
+                arcname = file_path.resolve().relative_to(base_folder.resolve()) if base_folder else file_path.name
+            except ValueError:
+                arcname = file_path.name
+            archive.write(file_path, arcname)
 
-    with zipfile.ZipFile(output_path, 'w', compression=zipfile.ZIP_DEFLATED) as archive:
-        for file_path in matched_files:
-            archive.write(file_path, file_path.relative_to(folder) if recursive else file_path.name)
-
-    return output_path
+    return output_file
 
 def open_file(filename):
     if sys.platform == "win32":

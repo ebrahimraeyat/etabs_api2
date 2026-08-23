@@ -85,25 +85,29 @@ def test_get_sign_of_value():
     assert python_functions.get_sign_of_value(.01) == '+'
     assert python_functions.get_sign_of_value(-.001) == python_functions.get_sign_of_value(.001)
 
-def test_zip_files_default_extensions(tmp_path):
+def test_zip_files_given_filenames(tmp_path):
     _write_files(
         tmp_path,
         ['model.EDB', 'report.docx', 'safe.FDB', 'plan.DWG', 'calc.PDF', 'ignore.txt'],
     )
 
-    zip_path = python_functions.zip_files(tmp_path, prefix='pre_', suffix='_suf')
+    zip_path = python_functions.zip_files(
+        filenames=[tmp_path / 'model.EDB', tmp_path / 'report.docx', tmp_path / 'calc.PDF'],
+        prefix='pre_',
+        suffix='_suf',
+    )
 
     assert zip_path == tmp_path / f'pre_{tmp_path.name}_suf.zip'
     with zipfile.ZipFile(zip_path) as archive:
-        assert set(archive.namelist()) == {'model.EDB', 'report.docx', 'safe.FDB', 'plan.DWG', 'calc.PDF'}
+        assert set(archive.namelist()) == {'model.EDB', 'report.docx', 'calc.PDF'}
 
-def test_zip_files_custom_extensions_without_dot(tmp_path):
+def test_zip_files_single_filename(tmp_path):
     _write_files(tmp_path, ['model.EDB', 'image.png', 'notes.txt'])
 
-    zip_path = python_functions.zip_files(tmp_path, extensions=['png', '.txt'])
+    zip_path = python_functions.zip_files(filenames=tmp_path / 'image.png')
 
     with zipfile.ZipFile(zip_path) as archive:
-        assert set(archive.namelist()) == {'image.png', 'notes.txt'}
+        assert set(archive.namelist()) == {'image.png'}
 
 def test_zip_files_uses_etabs_model_folder_when_folder_not_provided(tmp_path):
     class MockSapModel:
@@ -116,10 +120,14 @@ def test_zip_files_uses_etabs_model_folder_when_folder_not_provided(tmp_path):
 
     _write_files(tmp_path, ['main.EDB', 'report.PDF', 'ignore.txt'])
 
-    zip_path = python_functions.zip_files(etabs=Etabs(), suffix='_archive')
+    zip_path = python_functions.zip_files(etabs=Etabs(), filenames=['main.EDB', 'report.PDF'], suffix='_archive')
 
     assert zip_path == tmp_path / 'main_archive.zip'
     with zipfile.ZipFile(zip_path) as archive:
         assert set(archive.namelist()) == {'main.EDB', 'report.PDF'}
+
+def test_zip_files_requires_filenames(tmp_path):
+    with pytest.raises(ValueError, match='filenames must be provided'):
+        python_functions.zip_files()
 if __name__ == "__main__":
     test_filter_and_sort()
