@@ -5,7 +5,6 @@ from etabs_api.optimization import (
     ConcreteMember,
     ConcreteMemberGroup,
     ConcreteOptimizationConfig,
-    CoupledPropertyGroup,
     GroupedConcreteOptimizationConfig,
     ObjectiveWeights,
     PropertyGroup,
@@ -78,17 +77,17 @@ def test_grouped_config_decodes_independent_and_coupled_properties():
             ),
         ),
         property_groups=(
-            PropertyGroup("beam_width", "width", ("B1", "B2"), (300, 350, 400)),
-            PropertyGroup("beam_height", "height", ("B1", "B2"), (500, 550, 600)),
-            PropertyGroup("b1_concrete", "concrete_fc", ("B1",), (30, 40)),
-            CoupledPropertyGroup(
+            PropertyGroup("beam_width", ("B1", "B2"), {"width": (300, 350, 400)}),
+            PropertyGroup("beam_height", ("B1", "B2"), {"height": (500, 550, 600)}),
+            PropertyGroup("b1_concrete", ("B1",), {"concrete_fc": (30, 40)}),
+            PropertyGroup(
                 "column_dimensions",
-                ("width", "height"),
                 ("C1",),
-                ((450, 500), (500, 550)),
+                {"width": (450, 500), "height": (500, 550)},
+                allowed_combinations=((450, 500), (500, 550)),
             ),
-            PropertyGroup("column_bars_2", "bars_2dir", ("C1",), (3, 4)),
-            PropertyGroup("column_bars_3", "bars_3dir", ("C1",), (4, 5)),
+            PropertyGroup("column_bars_2", ("C1",), {"bars_2dir": (3, 4)}),
+            PropertyGroup("column_bars_3", ("C1",), {"bars_3dir": (4, 5)}),
         ),
     )
 
@@ -132,8 +131,8 @@ def test_grouped_config_rejects_duplicate_property_ownership():
         GroupedConcreteOptimizationConfig(
             members=members,
             property_groups=(
-                PropertyGroup("width_one", "width", ("B1",), (300, 350)),
-                PropertyGroup("width_two", "width", ("B1",), (400, 450)),
+                PropertyGroup("width_one", ("B1",), {"width": (300, 350)}),
+                PropertyGroup("width_two", ("B1",), {"width": (400, 450)}),
             ),
         )
 
@@ -144,6 +143,34 @@ def test_grouped_config_rejects_column_rebar_properties_for_beams():
         GroupedConcreteOptimizationConfig(
             members=(ConcreteMember("B1", "beam", defaults={"height": 500}),),
             property_groups=(
-                PropertyGroup("beam_bars", "bars_2dir", ("B1",), (3, 4)),
+                PropertyGroup("beam_bars", ("B1",), {"bars_2dir": (3, 4)}),
             ),
+        )
+
+
+@pytest.mark.unit
+def test_property_group_uses_cartesian_product_without_allowed_combinations():
+    group = PropertyGroup(
+        "beam_dimensions",
+        ("B1",),
+        {"width": (300, 350), "height": (500, 550)},
+        allowed_combinations=(),
+    )
+
+    assert group.choices == (
+        (300, 500),
+        (300, 550),
+        (350, 500),
+        (350, 550),
+    )
+
+
+@pytest.mark.unit
+def test_property_group_rejects_unknown_values_in_allowed_combinations():
+    with pytest.raises(ValueError, match="not a choice for property 'height'"):
+        PropertyGroup(
+            "beam_dimensions",
+            ("B1",),
+            {"width": (300, 350), "height": (500, 550)},
+            allowed_combinations=((300, 600),),
         )

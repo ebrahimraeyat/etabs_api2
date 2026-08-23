@@ -189,8 +189,8 @@ def test_concrete_optimization_supports_grouped_member_properties():
             ConcreteMember("B2", "beam", defaults={"concrete_fc": 30, "rebar_fy": 400}),
         ),
         property_groups=(
-            PropertyGroup("shared_width", "width", ("B1", "B2"), (300, 350)),
-            PropertyGroup("shared_height", "height", ("B1", "B2"), (500, 550)),
+            PropertyGroup("shared_width", ("B1", "B2"), {"width": (300, 350)}),
+            PropertyGroup("shared_height", ("B1", "B2"), {"height": (500, 550)}),
         ),
     )
 

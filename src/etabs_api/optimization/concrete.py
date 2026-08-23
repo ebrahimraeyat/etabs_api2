@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from itertools import product
 from typing import Any, Mapping, Sequence, Union
 
 import numpy as np
@@ -105,62 +106,51 @@ class ConcreteMember:
 @dataclass(frozen=True)
 class PropertyGroup:
     name: str
-    property_name: str
     members: tuple[str, ...]
-    choices: tuple[Any, ...]
+    properties: Mapping[str, tuple[Any, ...]]
+    allowed_combinations: tuple[tuple[Any, ...], ...] | None = None
 
     def __post_init__(self) -> None:
         if not self.name:
             raise ValueError("Property group name cannot be empty")
-        _validate_property_name(self.property_name)
         if not self.members:
             raise ValueError(f"Property group {self.name!r} must contain members")
         if len(self.members) != len(set(self.members)):
             raise ValueError(f"Property group {self.name!r} contains duplicate members")
-        if not self.choices:
-            raise ValueError(f"Property group {self.name!r} must define choices")
-        for value in self.choices:
-            _validate_property_value(self.property_name, value)
-
-
-@dataclass(frozen=True)
-class CoupledPropertyGroup:
-    name: str
-    properties: tuple[str, ...]
-    members: tuple[str, ...]
-    choices: tuple[tuple[Any, ...], ...]
-
-    def __post_init__(self) -> None:
-        if not self.name:
-            raise ValueError("Coupled property group name cannot be empty")
         if not self.properties:
-            raise ValueError(f"Coupled property group {self.name!r} must define properties")
-        if len(self.properties) != len(set(self.properties)):
-            raise ValueError(f"Coupled property group {self.name!r} contains duplicate properties")
-        for property_name in self.properties:
+            raise ValueError(f"Property group {self.name!r} must define properties")
+        for property_name, choices in self.properties.items():
             _validate_property_name(property_name)
-        if not self.members:
-            raise ValueError(f"Coupled property group {self.name!r} must contain members")
-        if len(self.members) != len(set(self.members)):
-            raise ValueError(f"Coupled property group {self.name!r} contains duplicate members")
-        if not self.choices:
-            raise ValueError(f"Coupled property group {self.name!r} must define choices")
-        for choice in self.choices:
+            if not choices:
+                raise ValueError(
+                    f"Property {property_name!r} in group {self.name!r} must define choices"
+                )
+            for value in choices:
+                _validate_property_value(property_name, value)
+        for choice in self.allowed_combinations or ():
             if len(choice) != len(self.properties):
                 raise ValueError(
-                    f"Each choice in {self.name!r} must match the number of properties"
+                    f"Each allowed combination in {self.name!r} must match the number of properties"
                 )
-            for property_name, value in zip(self.properties, choice):
-                _validate_property_value(property_name, value)
+            for (property_name, choices), value in zip(self.properties.items(), choice):
+                if value not in choices:
+                    raise ValueError(
+                        f"Value {value!r} in allowed combinations is not a choice for "
+                        f"property {property_name!r}"
+                    )
 
+    @property
+    def choices(self) -> tuple[tuple[Any, ...], ...]:
+        if self.allowed_combinations:
+            return self.allowed_combinations
+        return tuple(product(*self.properties.values()))
 
-ConcretePropertyGroup = Union[PropertyGroup, CoupledPropertyGroup]
 
 
 @dataclass(frozen=True)
 class GroupedDesignSpace:
     members: tuple[ConcreteMember, ...]
-    groups: tuple[ConcretePropertyGroup, ...]
+    groups: tuple[PropertyGroup, ...]
 
     def __post_init__(self) -> None:
         member_names = [member.name for member in self.members]
@@ -177,18 +167,13 @@ class GroupedDesignSpace:
         members_by_name = {member.name: member for member in self.members}
         owners = {}
         for group in self.groups:
-            properties = (
-                (group.property_name,)
-                if isinstance(group, PropertyGroup)
-                else group.properties
-            )
             for member_name in group.members:
                 if member_name not in members_by_name:
                     raise ValueError(
                         f"Property group {group.name!r} references unknown member {member_name!r}"
                     )
                 member = members_by_name[member_name]
-                for property_name in properties:
+                for property_name in group.properties:
                     if member.member_type == "beam" and property_name in COLUMN_ONLY_PROPERTIES:
                         raise ValueError(f"Property {property_name!r} is only valid for columns")
                     ownership_key = (member_name, property_name)
@@ -228,10 +213,7 @@ class GroupedDesignSpace:
         }
         for group, choice_index in zip(self.groups, repaired):
             choice = group.choices[choice_index]
-            if isinstance(group, PropertyGroup):
-                assignments = ((group.property_name, choice),)
-            else:
-                assignments = tuple(zip(group.properties, choice))
+            assignments = tuple(zip(group.properties, choice))
             for member_name in group.members:
                 design[member_name].update(assignments)
         return design

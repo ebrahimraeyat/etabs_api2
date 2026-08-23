@@ -24,11 +24,13 @@ assignments repeatedly.
 
 The optimization variables are discrete property groups. A member can belong
 to several groups when each group controls a different property. The same
-`(member, property)` pair cannot be controlled by more than one group.
+`(member, property)` pair cannot be controlled by more than one group. Each
+group defines one or more property catalogs.
 
-- `PropertyGroup` selects one property independently, such as beam width.
-- `CoupledPropertyGroup` selects an allowed tuple, such as a permitted
-    `(width, height)` pair.
+- With no `allowed_combinations`, all combinations of the property catalogs
+    participate in optimization.
+- With non-empty `allowed_combinations`, only those tuples participate. Invalid
+    combinations are never sent to ETABS.
 - Properties absent from all groups remain fixed at the value in the member's
     `defaults`. If a property is also absent from `defaults`, the applicator can
     leave the current ETABS value unchanged.
@@ -58,7 +60,6 @@ from etabs_api.optimization import (
     ConcreteMember,
     ControlResult,
     ControlSpec,
-    CoupledPropertyGroup,
     ETABSConcreteEvaluator,
     GroupedConcreteOptimizationConfig,
     OptimizationSettings,
@@ -262,21 +263,42 @@ config = GroupedConcreteOptimizationConfig(
     ),
     property_groups=(
         # Independent width and height choices create the Cartesian product.
-        PropertyGroup("beam_width", "width", BEAM_NAMES, (300, 350, 400, 450, 500)),
-        PropertyGroup("beam_height", "height", BEAM_NAMES, (450, 500, 550, 600)),
-        PropertyGroup("beam_concrete", "concrete_fc", BEAM_NAMES, (30, 40)),
-        # Only the listed width-height pairs are permitted for columns.
-        CoupledPropertyGroup(
-            "column_dimensions",
-            ("width", "height"),
-            COLUMN_NAMES,
-            ((450, 450), (500, 500), (550, 550), (600, 600)),
+        PropertyGroup(
+            "beam_dimensions",
+            BEAM_NAMES,
+            {
+                "width": (300, 350, 400, 450, 500),
+                "height": (450, 500, 550, 600),
+            },
         ),
-        PropertyGroup("column_concrete", "concrete_fc", COLUMN_NAMES, (30, 40)),
-        PropertyGroup("column_rebar_fy", "rebar_fy", COLUMN_NAMES, (400, 500)),
-        PropertyGroup("column_bar_size", "longitudinal_bar_size", COLUMN_NAMES, (20, 25)),
-        PropertyGroup("column_bars_2dir", "bars_2dir", COLUMN_NAMES, (3, 4, 5)),
-        PropertyGroup("column_bars_3dir", "bars_3dir", COLUMN_NAMES, (3, 4, 5)),
+        PropertyGroup("beam_concrete", BEAM_NAMES, {"concrete_fc": (30, 40)}),
+        # Only the listed width-height pairs are permitted for columns.
+        PropertyGroup(
+            "column_dimensions",
+            COLUMN_NAMES,
+            {
+                "width": (450, 500, 550, 600),
+                "height": (450, 500, 550, 600),
+            },
+            allowed_combinations=((450, 450), (500, 500), (550, 550), (600, 600)),
+        ),
+        PropertyGroup("column_concrete", COLUMN_NAMES, {"concrete_fc": (30, 40)}),
+        PropertyGroup("column_rebar_fy", COLUMN_NAMES, {"rebar_fy": (400, 500)}),
+        PropertyGroup(
+            "column_reinforcement",
+            COLUMN_NAMES,
+            {
+                "longitudinal_bar_size": (20, 25),
+                "bars_2dir": (3, 4, 5),
+                "bars_3dir": (3, 4, 5),
+            },
+            allowed_combinations=(
+                (20, 3, 3),
+                (20, 4, 4),
+                (25, 4, 4),
+                (25, 5, 5),
+            ),
+        ),
     ),
 )
 

@@ -4,7 +4,6 @@ from .concrete import (
 	ConcreteOptimizationConfiguration,
 	ConcreteOptimizationConfig,
 	ConcreteDesignSpace,
-	CoupledPropertyGroup,
 	ControlLimits,
 	DesignSpace,
 	DiscreteVariable,
@@ -36,7 +35,6 @@ from .objective import (
 __all__ = [
 	"ConcreteMember",
 	"ConcreteMemberGroup",
-		"CoupledPropertyGroup",
 		"GroupedConcreteOptimizationConfig",
 		"GroupedDesignSpace",
 	"ConcreteOptimizationConfiguration",

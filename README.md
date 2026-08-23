@@ -96,13 +96,29 @@ config = GroupedConcreteOptimizationConfig(
         ),
     ),
     property_groups=(
-        PropertyGroup("beam_width", "width", ("B1",), (300, 350, 400)),
-        PropertyGroup("beam_height", "height", ("B1",), (500, 550, 600)),
-        PropertyGroup("column_width", "width", ("C1",), (500, 550, 600)),
-        PropertyGroup("column_height", "height", ("C1",), (500, 550, 600)),
-        PropertyGroup("column_bar_size", "longitudinal_bar_size", ("C1",), (20, 25)),
-        PropertyGroup("column_bars_2dir", "bars_2dir", ("C1",), (3, 4, 5)),
-        PropertyGroup("column_bars_3dir", "bars_3dir", ("C1",), (3, 4, 5)),
+        # No restriction: all width-height combinations are available.
+        PropertyGroup(
+            "beam_dimensions",
+            ("B1",),
+            {"width": (300, 350, 400), "height": (500, 550, 600)},
+        ),
+        # Only the listed column dimensions are available to the optimizer.
+        PropertyGroup(
+            "column_dimensions",
+            ("C1",),
+            {"width": (500, 550, 600), "height": (500, 550, 600)},
+            allowed_combinations=((500, 500), (550, 550), (600, 600)),
+        ),
+        PropertyGroup(
+            "column_rebar",
+            ("C1",),
+            {
+                "longitudinal_bar_size": (20, 25),
+                "bars_2dir": (3, 4, 5),
+                "bars_3dir": (3, 4, 5),
+            },
+            allowed_combinations=((20, 3, 3), (20, 4, 4), (25, 4, 4), (25, 5, 5)),
+        ),
     ),
 )
 
