@@ -6,7 +6,7 @@ from typing import Any, Callable, Mapping, Optional
 
 import numpy as np
 
-from .concrete import ConcreteOptimizationConfig, DesignSpace
+from .concrete import ConcreteDesignSpace, ConcreteOptimizationConfiguration
 from .contracts import EvaluatedControl
 from .core import FitnessValue, ObjectiveResult, OptimizationResult, OptimizationSettings, sos
 from .dgbm import DGBMSettings, dgbm
@@ -89,9 +89,9 @@ EvaluationCallback = Callable[[EvaluationRecord], None]
 class ConcreteObjective:
     def __init__(
         self,
-        config: ConcreteOptimizationConfig,
+        config: ConcreteOptimizationConfiguration,
         evaluator: ConcreteEvaluator,
-        design_space: Optional[DesignSpace] = None,
+        design_space: Optional[ConcreteDesignSpace] = None,
         evaluation_callback: Optional[EvaluationCallback] = None,
     ) -> None:
         self.config = config
@@ -171,7 +171,7 @@ class ConcreteOptimizationResult:
 
 
 def run_concrete_optimization(
-    config: ConcreteOptimizationConfig,
+    config: ConcreteOptimizationConfiguration,
     evaluator: ConcreteEvaluator,
     *,
     algorithm: str = "SOS",

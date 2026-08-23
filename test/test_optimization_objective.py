@@ -2,6 +2,7 @@ import pytest
 
 from etabs_api.optimization import (
     ConcreteEvaluation,
+    ConcreteMember,
     ConcreteMemberGroup,
     ConcreteObjective,
     ConcreteOptimizationConfig,
@@ -9,7 +10,9 @@ from etabs_api.optimization import (
     DGBMSettings,
     EvaluatedControl,
     FitnessValue,
+    GroupedConcreteOptimizationConfig,
     OptimizationSettings,
+    PropertyGroup,
     run_concrete_optimization,
 )
 
@@ -176,3 +179,39 @@ def test_concrete_optimization_supports_internal_dgbm():
     assert result.optimization.metadata["algorithm"] == "DGBM"
     assert result.best_design["B1.section"] == (500, 300)
     assert result.best_design["B1.longitudinal_diameter"] == 16
+
+
+@pytest.mark.unit
+def test_concrete_optimization_supports_grouped_member_properties():
+    config = GroupedConcreteOptimizationConfig(
+        members=(
+            ConcreteMember("B1", "beam", defaults={"concrete_fc": 30, "rebar_fy": 400}),
+            ConcreteMember("B2", "beam", defaults={"concrete_fc": 30, "rebar_fy": 400}),
+        ),
+        property_groups=(
+            PropertyGroup("shared_width", "width", ("B1", "B2"), (300, 350)),
+            PropertyGroup("shared_height", "height", ("B1", "B2"), (500, 550)),
+        ),
+    )
+
+    def evaluator(design):
+        assert design["B1"]["rebar_fy"] == 400
+        assert design["B2"]["concrete_fc"] == 30
+        return ConcreteEvaluation(
+            rebar_quantity=design["B1"]["width"] + design["B1"]["height"],
+        )
+
+    result = run_concrete_optimization(
+        config,
+        evaluator,
+        settings=OptimizationSettings(population_size=6, max_iterations=4, seed=7),
+    )
+
+    assert result.best_design["B1"] == {
+        "member_type": "beam",
+        "concrete_fc": 30,
+        "rebar_fy": 400,
+        "width": 300,
+        "height": 500,
+    }
+    assert result.best_design["B2"] == result.best_design["B1"]

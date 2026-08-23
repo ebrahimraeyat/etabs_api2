@@ -2,9 +2,13 @@ import numpy as np
 import pytest
 
 from etabs_api.optimization import (
+    ConcreteMember,
     ConcreteMemberGroup,
     ConcreteOptimizationConfig,
+    CoupledPropertyGroup,
+    GroupedConcreteOptimizationConfig,
     ObjectiveWeights,
+    PropertyGroup,
 )
 
 
@@ -59,3 +63,87 @@ def test_concrete_config_rejects_invalid_groups_and_weights():
 
     with pytest.raises(ValueError, match="At least one objective"):
         ObjectiveWeights(rebar=0, concrete=0)
+
+
+@pytest.mark.unit
+def test_grouped_config_decodes_independent_and_coupled_properties():
+    config = GroupedConcreteOptimizationConfig(
+        members=(
+            ConcreteMember("B1", "beam", defaults={"concrete_fc": 30, "rebar_fy": 400}),
+            ConcreteMember("B2", "beam", defaults={"concrete_fc": 40, "rebar_fy": 400}),
+            ConcreteMember(
+                "C1",
+                "column",
+                defaults={"concrete_fc": 30, "rebar_fy": 400, "longitudinal_bar_size": 20},
+            ),
+        ),
+        property_groups=(
+            PropertyGroup("beam_width", "width", ("B1", "B2"), (300, 350, 400)),
+            PropertyGroup("beam_height", "height", ("B1", "B2"), (500, 550, 600)),
+            PropertyGroup("b1_concrete", "concrete_fc", ("B1",), (30, 40)),
+            CoupledPropertyGroup(
+                "column_dimensions",
+                ("width", "height"),
+                ("C1",),
+                ((450, 500), (500, 550)),
+            ),
+            PropertyGroup("column_bars_2", "bars_2dir", ("C1",), (3, 4)),
+            PropertyGroup("column_bars_3", "bars_3dir", ("C1",), (4, 5)),
+        ),
+    )
+
+    space = config.design_space()
+    decoded = space.decode([1, 2, 1, 0, 1, 0])
+
+    assert np.array_equal(space.upper_bound, [2, 2, 1, 1, 1, 1])
+    assert decoded == {
+        "B1": {
+            "member_type": "beam",
+            "concrete_fc": 40,
+            "rebar_fy": 400,
+            "width": 350,
+            "height": 600,
+        },
+        "B2": {
+            "member_type": "beam",
+            "concrete_fc": 40,
+            "rebar_fy": 400,
+            "width": 350,
+            "height": 600,
+        },
+        "C1": {
+            "member_type": "column",
+            "concrete_fc": 30,
+            "rebar_fy": 400,
+            "longitudinal_bar_size": 20,
+            "width": 450,
+            "height": 500,
+            "bars_2dir": 4,
+            "bars_3dir": 4,
+        },
+    }
+
+
+@pytest.mark.unit
+def test_grouped_config_rejects_duplicate_property_ownership():
+    members = (ConcreteMember("B1", "beam", defaults={"height": 500}),)
+
+    with pytest.raises(ValueError, match="controlled by both"):
+        GroupedConcreteOptimizationConfig(
+            members=members,
+            property_groups=(
+                PropertyGroup("width_one", "width", ("B1",), (300, 350)),
+                PropertyGroup("width_two", "width", ("B1",), (400, 450)),
+            ),
+        )
+
+
+@pytest.mark.unit
+def test_grouped_config_rejects_column_rebar_properties_for_beams():
+    with pytest.raises(ValueError, match="only valid for columns"):
+        GroupedConcreteOptimizationConfig(
+            members=(ConcreteMember("B1", "beam", defaults={"height": 500}),),
+            property_groups=(
+                PropertyGroup("beam_bars", "bars_2dir", ("B1",), (3, 4)),
+            ),
+        )

@@ -50,7 +50,11 @@ See [src/etabs_api/visualization/README.md](src/etabs_api/visualization/README.m
 
 ## Concrete frame optimization
 
-The internal optimizer uses discrete catalogs for section and reinforcement choices. It does not require the external `DGBM.py` file.
+The internal optimizer uses discrete property groups for member dimensions,
+material strengths, and column longitudinal reinforcement. Properties without
+a choice range remain fixed at their member defaults. Beam reinforcement and
+ties are not optimization variables. The optimizer does not require the
+external `DGBM.py` file.
 
 See [src/etabs_api/optimization/README.md](src/etabs_api/optimization/README.md) for a complete ETABS execution example, project callback structure, DGBM configuration, and GUI integration notes.
 
@@ -63,38 +67,50 @@ pip install "etabs_api[optimization]"
 ```python
 from etabs_api.optimization import (
     ConcreteEvaluation,
-    ConcreteMemberGroup,
-    ConcreteOptimizationConfig,
+    ConcreteMember,
     DGBMSettings,
     ETABSConcreteEvaluator,
+    GroupedConcreteOptimizationConfig,
     OptimizationSettings,
+    PropertyGroup,
     run_concrete_optimization,
 )
 
-config = ConcreteOptimizationConfig(
-    member_groups=(
-        ConcreteMemberGroup(
-            name="B1",
-            member_type="beam",
-            section_sizes=((500, 300), (550, 350), (600, 400)),
-            longitudinal_diameters=(16, 18, 20),
-            tie_diameters=(10, 12),
+config = GroupedConcreteOptimizationConfig(
+    members=(
+        ConcreteMember(
+            "B1",
+            "beam",
+            defaults={"concrete_fc": 30, "rebar_fy": 400},
         ),
-        ConcreteMemberGroup(
-            name="C1",
-            member_type="column",
-            section_sizes=((500, 500), (550, 550), (600, 600)),
-            longitudinal_diameters=(20, 25),
-            tie_diameters=(10, 12),
+        ConcreteMember(
+            "C1",
+            "column",
+            defaults={
+                "concrete_fc": 30,
+                "rebar_fy": 400,
+                "longitudinal_bar_size": 20,
+                "bars_2dir": 3,
+                "bars_3dir": 3,
+            },
         ),
+    ),
+    property_groups=(
+        PropertyGroup("beam_width", "width", ("B1",), (300, 350, 400)),
+        PropertyGroup("beam_height", "height", ("B1",), (500, 550, 600)),
+        PropertyGroup("column_width", "width", ("C1",), (500, 550, 600)),
+        PropertyGroup("column_height", "height", ("C1",), (500, 550, 600)),
+        PropertyGroup("column_bar_size", "longitudinal_bar_size", ("C1",), (20, 25)),
+        PropertyGroup("column_bars_2dir", "bars_2dir", ("C1",), (3, 4, 5)),
+        PropertyGroup("column_bars_3dir", "bars_3dir", ("C1",), (3, 4, 5)),
     ),
 )
 
 def apply_design(etabs, design):
-    # Map decoded group choices to model sections and reinforcement properties.
-    beam_depth, beam_width = design["B1.section"]
-    beam_bar_diameter = design["B1.longitudinal_diameter"]
-    # Apply values with etabs.prop_frame / etabs.SapModel APIs.
+    # Each member receives its defaults merged with its selected properties.
+    beam = design["B1"]
+    column = design["C1"]
+    # Lazily create/reuse sections, then assign them with etabs.prop_frame APIs.
 
 def collect_evaluation(etabs, design):
     # Read design summaries and project-specific control results here.

@@ -1,10 +1,17 @@
 from .concrete import (
+	ConcreteMember,
 	ConcreteMemberGroup,
+	ConcreteOptimizationConfiguration,
 	ConcreteOptimizationConfig,
+	ConcreteDesignSpace,
+	CoupledPropertyGroup,
 	ControlLimits,
 	DesignSpace,
 	DiscreteVariable,
+	GroupedConcreteOptimizationConfig,
+	GroupedDesignSpace,
 	ObjectiveWeights,
+	PropertyGroup,
 )
 from .core import FitnessValue, OptimizationResult, OptimizationSettings, sos
 from .contracts import (
@@ -27,8 +34,14 @@ from .objective import (
 )
 
 __all__ = [
+	"ConcreteMember",
 	"ConcreteMemberGroup",
+		"CoupledPropertyGroup",
+		"GroupedConcreteOptimizationConfig",
+		"GroupedDesignSpace",
+	"ConcreteOptimizationConfiguration",
 	"ConcreteOptimizationConfig",
+	"ConcreteDesignSpace",
 	"ControlResult",
 	"ControlSpec",
 	"ControlLimits",
@@ -49,6 +62,7 @@ __all__ = [
 	"OptimizationCancelled",
 	"OptimizationSettings",
 	"QuantityResult",
+	"PropertyGroup",
 	"run_concrete_optimization",
 	"dgbm",
 	"sos",
