@@ -12,7 +12,7 @@ Typical usage (PowerShell):
       --algo DGBM --popsize 20 --maxiter 50 --rounds 10
 
 Notes / assumptions
-- This script opens the model in a new ETABS instance by default.
+- This script attaches to a running ETABS instance by default.
 - Your DGBM module is imported with `DGBM_SKIP_ETABS=1` to prevent it from
   auto-running at import time.
 - If your DGBM code always creates its own EtabsModel instance internally, you
@@ -29,6 +29,18 @@ import os
 import sys
 from pathlib import Path
 from typing import Any, Optional, Tuple
+
+
+def _validate_run_config(algo: str, popsize: int, maxiter: int, rounds: int) -> None:
+    """Validate optimizer settings before connecting to ETABS."""
+    if algo not in ("DGBM", "SOS"):
+        raise ValueError(f"Unsupported optimizer: {algo}")
+    if popsize < 2:
+        raise ValueError("popsize must be at least 2")
+    if maxiter < 1:
+        raise ValueError("maxiter must be at least 1")
+    if algo == "DGBM" and not 0 <= rounds < maxiter:
+        raise ValueError("rounds must satisfy 0 <= rounds < maxiter for DGBM")
 
 
 def _import_module_from_path(path: Path):
@@ -63,6 +75,19 @@ def _guess_bounds(mod) -> Tuple[Any, Any]:
         "Could not find bounds arrays in DGBM module. Expected one of: "
         "(upper_bound, lower_bound) or (ub, lb)."
     )
+
+
+def _validate_bounds(ub: Any, lb: Any) -> None:
+    """Validate one-dimensional upper and lower optimizer bounds."""
+    upper = list(ub)
+    lower = list(lb)
+    if not upper:
+        raise ValueError("Optimization bounds are empty")
+    if len(upper) != len(lower):
+        raise ValueError("Upper and lower bounds must have the same length")
+    invalid = [index for index, (high, low) in enumerate(zip(upper, lower)) if high < low]
+    if invalid:
+        raise ValueError(f"Upper bound is below lower bound at indices: {invalid}")
 
 
 def _build_etabs_object(model_path: Optional[str], software: str, attach: bool):
@@ -112,6 +137,25 @@ def _instantiate_objective(mod, etabs) -> Any:
         )
 
 
+def _apply_best_solution(mod, objective: Any, optimizer_result: Any) -> None:
+    """Reapply the best returned candidate without saving over the source model."""
+    if not isinstance(optimizer_result, tuple) or not optimizer_result:
+        print("WARNING: Optimizer returned no best candidate to reapply.")
+        return
+    if not hasattr(objective, "try_design"):
+        print("WARNING: Objective has no try_design(); best candidate was not reapplied.")
+        return
+
+    best_candidate = optimizer_result[0]
+    if hasattr(best_candidate, "copy"):
+        best_candidate = best_candidate.copy()
+    if hasattr(mod, "modify_input"):
+        best_candidate = mod.modify_input(best_candidate)
+
+    print("Reapplying and verifying the best solution in ETABS...")
+    objective.try_design(best_candidate)
+
+
 def run_from_python(
     *,
     dgbm_path: str,
@@ -132,6 +176,8 @@ def run_from_python(
 
     Args are intentionally similar to the CLI flags.
     """
+
+    _validate_run_config(algo, popsize, maxiter, rounds)
 
     dgbm_p = Path(dgbm_path).expanduser()
     if not dgbm_p.exists():
@@ -166,23 +212,34 @@ def run_from_python(
         mod.setup_optimization_globals(etabs_class)
 
     ub, lb = _guess_bounds(mod)
+    _validate_bounds(ub, lb)
 
     if not hasattr(mod, objective_name):
         print(f"ERROR: objective function not found in DGBM module: {objective_name}")
         return 4
     objective = getattr(mod, objective_name)
+    if not callable(objective):
+        raise TypeError(f"DGBM objective is not callable: {objective_name}")
 
     print(f"Running {algo}: popsize={popsize}, maxiter={maxiter}")
     if algo == "SOS":
         if not hasattr(mod, "SOS"):
             print("ERROR: DGBM module has no SOS()")
             return 5
-        mod.SOS(popsize, maxiter, ub, lb, objective, verbose=True)
+        optimizer = mod.SOS
+        if not callable(optimizer):
+            raise TypeError("DGBM module SOS attribute is not callable")
+        optimizer_result = optimizer(popsize, maxiter, ub, lb, objective, verbose=True)
     else:
         if not hasattr(mod, "DGBM"):
             print("ERROR: DGBM module has no DGBM()")
             return 6
-        mod.DGBM(popsize, maxiter, ub, lb, objective, rounds, boolParasite=parasite)
+        optimizer = mod.DGBM
+        if not callable(optimizer):
+            raise TypeError("DGBM module DGBM attribute is not callable")
+        optimizer_result = optimizer(popsize, maxiter, ub, lb, objective, rounds, boolParasite=parasite)
+
+    _apply_best_solution(mod, etabs_class, optimizer_result)
 
     print("Done.")
     return 0
@@ -250,7 +307,7 @@ def main(argv: Optional[list[str]] = None, in_command: bool = False) -> int:
     parser.add_argument("--maxiter", type=int, default=50)
     parser.add_argument("--rounds", type=int, default=10, help="n_round (for DGBM screening)")
     parser.add_argument("--parasite", action="store_true", help="Enable parasite phase in DGBM")
-    parser.add_argument("--objective", default="objFunc", help="Objective function name inside DGBM module")
+    parser.add_argument("--objective", default="objFunc_plus", help="Objective function name inside DGBM module")
 
     args = parser.parse_args(argv)
 
@@ -281,63 +338,22 @@ def main(argv: Optional[list[str]] = None, in_command: bool = False) -> int:
         print('  & "G:/Program Files/FreeCAD 0.19/bin/python.exe" run_optimization.py --algo DGBM --popsize 20 --maxiter 50 --rounds 10')
         return 2
 
-    dgbm_path = Path(args.dgbm).expanduser()
-    if not dgbm_path.exists():
-        print(f"ERROR: DGBM path not found: {dgbm_path}")
+    try:
+        return run_from_python(
+            dgbm_path=args.dgbm,
+            model_path=args.model,
+            software=args.software,
+            attach=args.attach,
+            algo=args.algo,
+            popsize=args.popsize,
+            maxiter=args.maxiter,
+            rounds=args.rounds,
+            parasite=args.parasite,
+            objective_name=args.objective,
+        )
+    except (FileNotFoundError, ValueError) as error:
+        print(f"ERROR: {error}")
         return 2
-
-    model_path = None
-    if args.model:
-        model_path = str(Path(args.model).expanduser())
-
-    # 1) Open/attach ETABS model
-    print(f"Opening model: {model_path or '(current open model)'}")
-    etabs = _build_etabs_object(model_path=model_path, software=args.software, attach=args.attach)
-    if not getattr(etabs, "success", False):
-        print("ERROR: Failed to connect to ETABS")
-        return 3
-
-    # 2) Import DGBM module (without auto-running)
-    print(f"Importing DGBM module from: {dgbm_path}")
-    mod = _import_module_from_path(dgbm_path)
-
-    # 3) Build objective wrapper (etabsClass)
-    print("Instantiating ETABSObjectiveFunction...")
-    etabs_class = _instantiate_objective(mod, etabs)
-    setattr(mod, "etabsClass", etabs_class)
-
-    # 4) Auto-config if available (fills names, bounds, etc.)
-    if hasattr(mod, "auto_config_from_etabs_model"):
-        try:
-            print("Running auto_config_from_etabs_model(etabs_obj=...)...")
-            mod.auto_config_from_etabs_model(etabs_obj=etabs)
-        except TypeError:
-            # Some versions might not accept keyword
-            mod.auto_config_from_etabs_model(etabs)
-
-    # 5) Resolve bounds & objective
-    ub, lb = _guess_bounds(mod)
-
-    if not hasattr(mod, args.objective):
-        print(f"ERROR: objective function not found in DGBM module: {args.objective}")
-        return 4
-    objective = getattr(mod, args.objective)
-
-    # 6) Run
-    print(f"Running {args.algo}: popsize={args.popsize}, maxiter={args.maxiter}")
-    if args.algo == "SOS":
-        if not hasattr(mod, "SOS"):
-            print("ERROR: DGBM module has no SOS()")
-            return 5
-        mod.SOS(args.popsize, args.maxiter, ub, lb, objective, verbose=True)
-    else:
-        if not hasattr(mod, "DGBM"):
-            print("ERROR: DGBM module has no DGBM()")
-            return 6
-        mod.DGBM(args.popsize, args.maxiter, ub, lb, objective, args.rounds, boolParasite=args.parasite)
-
-    print("Done.")
-    return 0
 
 
 if __name__ == "__main__":
