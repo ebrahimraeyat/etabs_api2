@@ -43,6 +43,9 @@ rebars = [
     "matplotlib",
     "ezdxf",
 ]
+optimization = [
+    "lightgbm>=4.0",
+]
 
 [project.urls]
 "Homepage" = "https://github.com/ebrahimraeyat/etabs_api"

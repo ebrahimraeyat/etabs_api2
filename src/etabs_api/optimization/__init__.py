@@ -7,6 +7,7 @@ from .concrete import (
 	ObjectiveWeights,
 )
 from .core import OptimizationResult, OptimizationSettings, sos
+from .dgbm import DGBMSettings, dgbm
 from .etabs_evaluator import ETABSConcreteEvaluator
 from .objective import (
 	ConcreteEvaluation,
@@ -21,6 +22,7 @@ __all__ = [
 	"ControlLimits",
 	"DesignSpace",
 	"DiscreteVariable",
+	"DGBMSettings",
 	"ETABSConcreteEvaluator",
 	"ObjectiveWeights",
 	"ConcreteEvaluation",
@@ -29,5 +31,6 @@ __all__ = [
 	"OptimizationResult",
 	"OptimizationSettings",
 	"run_concrete_optimization",
+	"dgbm",
 	"sos",
 ]

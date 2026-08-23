@@ -52,11 +52,18 @@ See [src/etabs_api/visualization/README.md](src/etabs_api/visualization/README.m
 
 The internal optimizer uses discrete catalogs for section and reinforcement choices. It does not require the external `DGBM.py` file.
 
+Install the optional LightGBM dependency to use DGBM screening:
+
+```bash
+pip install "etabs_api[optimization]"
+```
+
 ```python
 from etabs_api.optimization import (
     ConcreteEvaluation,
     ConcreteMemberGroup,
     ConcreteOptimizationConfig,
+    DGBMSettings,
     ETABSConcreteEvaluator,
     OptimizationSettings,
     run_concrete_optimization,
@@ -118,5 +125,28 @@ print(result.best_evaluation)
 ```
 
 For every new candidate, `ETABSConcreteEvaluator` unlocks the model, applies the design, deletes stale results, runs a fresh analysis and concrete design, and then calls `collect_evaluation`. Equivalent discrete candidates are cached by the optimizer.
+
+To enable LightGBM screening while preserving periodic real ETABS evaluations:
+
+```python
+result = run_concrete_optimization(
+    config,
+    evaluator,
+    algorithm="DGBM",
+    dgbm_settings=DGBMSettings(
+        optimization=OptimizationSettings(
+            population_size=20,
+            max_iterations=50,
+            seed=42,
+            patience=10,
+        ),
+        warmup_iterations=5,
+        minimum_samples=20,
+        retrain_interval=10,
+        exploration_rate=0.15,
+        minimum_real_evaluations_per_iteration=1,
+    ),
+)
+```
 
 

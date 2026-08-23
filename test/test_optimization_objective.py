@@ -5,6 +5,7 @@ from etabs_api.optimization import (
     ConcreteMemberGroup,
     ConcreteObjective,
     ConcreteOptimizationConfig,
+    DGBMSettings,
     OptimizationSettings,
     run_concrete_optimization,
 )
@@ -71,3 +72,33 @@ def test_concrete_objective_requires_structured_evaluation():
 
     with pytest.raises(TypeError, match="ConcreteEvaluation"):
         objective([0, 0])
+
+
+@pytest.mark.unit
+def test_concrete_optimization_supports_internal_dgbm():
+    config = _config()
+
+    def evaluator(design):
+        section = design["B1.section"]
+        diameter = design["B1.longitudinal_diameter"]
+        return ConcreteEvaluation(
+            rebar_quantity=section[0] + diameter,
+            control_ratios={"drift": 0.9},
+        )
+
+    result = run_concrete_optimization(
+        config,
+        evaluator,
+        algorithm="DGBM",
+        dgbm_settings=DGBMSettings(
+            optimization=OptimizationSettings(population_size=6, max_iterations=3, seed=2),
+            warmup_iterations=0,
+            minimum_samples=4,
+            retrain_interval=2,
+            n_estimators=10,
+        ),
+    )
+
+    assert result.optimization.metadata["algorithm"] == "DGBM"
+    assert result.best_design["B1.section"] == (500, 300)
+    assert result.best_design["B1.longitudinal_diameter"] == 16

@@ -7,6 +7,7 @@ import numpy as np
 
 from .concrete import ConcreteOptimizationConfig, DesignSpace
 from .core import OptimizationResult, OptimizationSettings, sos
+from .dgbm import DGBMSettings, dgbm
 
 
 @dataclass(frozen=True)
@@ -78,17 +79,37 @@ def run_concrete_optimization(
     config: ConcreteOptimizationConfig,
     evaluator: ConcreteEvaluator,
     *,
+    algorithm: str = "SOS",
     settings: Optional[OptimizationSettings] = None,
+    dgbm_settings: Optional[DGBMSettings] = None,
 ) -> ConcreteOptimizationResult:
     design_space = config.design_space()
     objective = ConcreteObjective(config, evaluator, design_space)
-    result = sos(
-        objective,
-        design_space.lower_bound,
-        design_space.upper_bound,
-        settings=settings,
-        repair=design_space.repair,
-    )
+    algorithm = algorithm.upper()
+    if algorithm == "SOS":
+        if dgbm_settings is not None:
+            raise ValueError("dgbm_settings can only be used with algorithm='DGBM'")
+        result = sos(
+            objective,
+            design_space.lower_bound,
+            design_space.upper_bound,
+            settings=settings,
+            repair=design_space.repair,
+        )
+    elif algorithm == "DGBM":
+        if settings is not None and dgbm_settings is not None:
+            raise ValueError("Pass settings or dgbm_settings for DGBM, not both")
+        if dgbm_settings is None:
+            dgbm_settings = DGBMSettings(optimization=settings or OptimizationSettings())
+        result = dgbm(
+            objective,
+            design_space.lower_bound,
+            design_space.upper_bound,
+            settings=dgbm_settings,
+            repair=design_space.repair,
+        )
+    else:
+        raise ValueError("algorithm must be 'SOS' or 'DGBM'")
     best_design = design_space.decode(result.best_candidate)
     best_evaluation = evaluator(best_design)
     return ConcreteOptimizationResult(

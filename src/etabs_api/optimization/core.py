@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Callable, Optional, Sequence
+from typing import Any, Callable, Optional, Sequence
 
 import numpy as np
 
@@ -38,6 +38,7 @@ class OptimizationResult:
     stopped_early: bool
     population: Candidate = field(repr=False)
     population_fitness: Candidate = field(repr=False)
+    metadata: dict[str, Any] = field(default_factory=dict)
 
 
 def _validated_bounds(
