@@ -48,4 +48,75 @@ etabs.visualization.export_3d_view_both(output_dir='./visualizations/', dpi=300)
 
 See [src/etabs_api/visualization/README.md](src/etabs_api/visualization/README.md) for details (color overrides, architecture).
 
+## Concrete frame optimization
+
+The internal optimizer uses discrete catalogs for section and reinforcement choices. It does not require the external `DGBM.py` file.
+
+```python
+from etabs_api.optimization import (
+    ConcreteEvaluation,
+    ConcreteMemberGroup,
+    ConcreteOptimizationConfig,
+    ETABSConcreteEvaluator,
+    OptimizationSettings,
+    run_concrete_optimization,
+)
+
+config = ConcreteOptimizationConfig(
+    member_groups=(
+        ConcreteMemberGroup(
+            name="B1",
+            member_type="beam",
+            section_sizes=((500, 300), (550, 350), (600, 400)),
+            longitudinal_diameters=(16, 18, 20),
+            tie_diameters=(10, 12),
+        ),
+        ConcreteMemberGroup(
+            name="C1",
+            member_type="column",
+            section_sizes=((500, 500), (550, 550), (600, 600)),
+            longitudinal_diameters=(20, 25),
+            tie_diameters=(10, 12),
+        ),
+    ),
+)
+
+def apply_design(etabs, design):
+    # Map decoded group choices to model sections and reinforcement properties.
+    beam_depth, beam_width = design["B1.section"]
+    beam_bar_diameter = design["B1.longitudinal_diameter"]
+    # Apply values with etabs.prop_frame / etabs.SapModel APIs.
+
+def collect_evaluation(etabs, design):
+    # Read design summaries and project-specific control results here.
+    return ConcreteEvaluation(
+        rebar_quantity=12500,
+        concrete_quantity=240000,
+        design_failures=0,
+        control_ratios={
+            "drift": 0.92,
+            "torsion": 1.08,
+            "joint_shear": 0.84,
+            "column_pmm": 0.95,
+        },
+    )
+
+evaluator = ETABSConcreteEvaluator(etabs, apply_design, collect_evaluation)
+result = run_concrete_optimization(
+    config,
+    evaluator,
+    settings=OptimizationSettings(
+        population_size=20,
+        max_iterations=50,
+        seed=42,
+        patience=10,
+    ),
+)
+
+print(result.best_design)
+print(result.best_evaluation)
+```
+
+For every new candidate, `ETABSConcreteEvaluator` unlocks the model, applies the design, deletes stale results, runs a fresh analysis and concrete design, and then calls `collect_evaluation`. Equivalent discrete candidates are cached by the optimizer.
+
 
