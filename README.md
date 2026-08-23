@@ -66,13 +66,17 @@ pip install "etabs_api[optimization]"
 
 ```python
 from etabs_api.optimization import (
-    ConcreteEvaluation,
     ConcreteMember,
+    ControlSpec,
     DGBMSettings,
     ETABSConcreteEvaluator,
+    ETABSMaterialCostCollector,
     GroupedConcreteOptimizationConfig,
+    MaterialCostConfig,
     OptimizationSettings,
     PropertyGroup,
+    design_results_control,
+    make_column_pmm_control,
     run_concrete_optimization,
 )
 
@@ -143,21 +147,27 @@ def apply_design(etabs, design):
     column = design["C1"]
     # Lazily create/reuse sections, then assign them with etabs.prop_frame APIs.
 
-def collect_evaluation(etabs, design):
-    # Read design summaries and project-specific control results here.
-    return ConcreteEvaluation(
-        rebar_quantity=12500,
-        concrete_quantity=240000,
-        design_failures=0,
-        control_ratios={
-            "drift": 0.92,
-            "torsion": 1.08,
-            "joint_shear": 0.84,
-            "column_pmm": 0.95,
-        },
-    )
+costs = MaterialCostConfig(
+    concrete_prices={30: 100.0, 40: 120.0},  # currency / m3
+    default_rebar_price=1.0,                 # currency / kg
+    # Sizes currently share one price; change individual values when needed.
+    rebar_prices={20: 1.0, 25: 1.0},
+    concrete_density=2400.0,                 # kg / m3
+)
 
-evaluator = ETABSConcreteEvaluator(etabs, apply_design, collect_evaluation)
+evaluator = ETABSConcreteEvaluator(
+    etabs,
+    apply_design,
+    quantity_collector=ETABSMaterialCostCollector(costs),
+    controls=(
+        ControlSpec("design_results", design_results_control, policy="hard"),
+        ControlSpec(
+            "column_pmm",
+            make_column_pmm_control(limit=1.05),
+            policy="hard",
+        ),
+    ),
+)
 result = run_concrete_optimization(
     config,
     evaluator,
@@ -173,7 +183,12 @@ print(result.best_design)
 print(result.best_evaluation)
 ```
 
-For every new candidate, `ETABSConcreteEvaluator` unlocks the model, applies the design, deletes stale results, runs a fresh analysis and concrete design, and then calls `collect_evaluation`. Equivalent discrete candidates are cached by the optimizer.
+For every new candidate, `ETABSConcreteEvaluator` sets ETABS to `N-mm`,
+unlocks the model, applies the design, deletes stale results, runs a fresh
+analysis and concrete design, and then collects quantities and controls.
+Equivalent discrete candidates are cached by the optimizer. When
+`material_cost` is available, it is the objective; hard controls such as PMM
+and missing design results use feasibility-first ranking.
 
 ### Higher-level callback API
 

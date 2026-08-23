@@ -26,6 +26,7 @@ class QuantityResult:
     rebar_quantity: float
     concrete_quantity: float = 0.0
     design_failures: int = 0
+    material_cost: float | None = None
     details: Mapping[str, Any] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
@@ -33,6 +34,9 @@ class QuantityResult:
             raise ValueError("Material quantities must be finite")
         if self.rebar_quantity < 0 or self.concrete_quantity < 0:
             raise ValueError("Material quantities cannot be negative")
+        if self.material_cost is not None:
+            if not np.isfinite(self.material_cost) or self.material_cost < 0:
+                raise ValueError("Material cost must be finite and non-negative")
         if not isinstance(self.design_failures, Integral) or isinstance(self.design_failures, bool):
             raise TypeError("design_failures must be an integer")
         if self.design_failures < 0:

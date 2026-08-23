@@ -13,6 +13,12 @@ from .concrete import (
 	PropertyGroup,
 )
 from .core import FitnessValue, OptimizationResult, OptimizationSettings, sos
+from .costs import (
+	ETABSMaterialCostCollector,
+	MaterialCostConfig,
+	design_results_control,
+	make_column_pmm_control,
+)
 from .contracts import (
 	ControlResult,
 	ControlSpec,
@@ -46,10 +52,12 @@ __all__ = [
 	"DesignSpace",
 	"DiscreteVariable",
 	"DGBMSettings",
+	"ETABSMaterialCostCollector",
 	"ETABSConcreteEvaluator",
 	"EvaluatedControl",
 	"EvaluationContext",
 	"FitnessValue",
+	"MaterialCostConfig",
 	"ObjectiveWeights",
 	"ConcreteEvaluation",
 	"EvaluationCallback",
@@ -62,6 +70,8 @@ __all__ = [
 	"QuantityResult",
 	"PropertyGroup",
 	"run_concrete_optimization",
+	"design_results_control",
 	"dgbm",
+	"make_column_pmm_control",
 	"sos",
 ]

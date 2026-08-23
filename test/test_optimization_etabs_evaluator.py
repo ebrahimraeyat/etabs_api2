@@ -39,10 +39,20 @@ class FakeSapModel:
         return 0
 
 
+class FakeEtabs:
+    def __init__(self, calls):
+        self.SapModel = FakeSapModel(calls)
+        self.analyze = FakeAnalyze(calls)
+        self.calls = calls
+
+    def set_current_unit(self, force, length):
+        self.calls.append(("units", force, length))
+
+
 @pytest.mark.unit
 def test_etabs_evaluator_forces_fresh_results_before_collection():
     calls = []
-    etabs = SimpleNamespace(SapModel=FakeSapModel(calls), analyze=FakeAnalyze(calls))
+    etabs = FakeEtabs(calls)
 
     def apply_design(model, design):
         calls.append(("apply", design["B1.section"]))
@@ -56,6 +66,7 @@ def test_etabs_evaluator_forces_fresh_results_before_collection():
 
     assert result.rebar_quantity == 125
     assert calls == [
+        ("units", "N", "mm"),
         ("locked", False),
         ("apply", (550, 350)),
         "delete_results",
@@ -68,7 +79,7 @@ def test_etabs_evaluator_forces_fresh_results_before_collection():
 @pytest.mark.unit
 def test_etabs_evaluator_runs_structured_controls_with_shared_context():
     calls = []
-    etabs = SimpleNamespace(SapModel=FakeSapModel(calls), analyze=FakeAnalyze(calls))
+    etabs = FakeEtabs(calls)
 
     def apply_design(model, design):
         calls.append(("apply", design["B1.section"]))
@@ -101,6 +112,7 @@ def test_etabs_evaluator_runs_structured_controls_with_shared_context():
     assert result.controls["custom_drift"].weighted_violation == pytest.approx(0.4)
     assert result.controls["custom_pmm"].policy == "hard"
     assert calls == [
+        ("units", "N", "mm"),
         ("locked", False),
         ("apply", (550, 350)),
         "delete_results",
@@ -114,7 +126,7 @@ def test_etabs_evaluator_runs_structured_controls_with_shared_context():
 
 @pytest.mark.unit
 def test_etabs_evaluator_rejects_duplicate_control_names():
-    etabs = SimpleNamespace(SapModel=FakeSapModel([]), analyze=FakeAnalyze([]))
+    etabs = FakeEtabs([])
     control = ControlSpec("duplicate", lambda context: ControlResult(1, 1))
 
     with pytest.raises(ValueError, match="unique"):
@@ -128,7 +140,7 @@ def test_etabs_evaluator_rejects_duplicate_control_names():
 
 @pytest.mark.unit
 def test_etabs_evaluator_attributes_control_callback_errors():
-    etabs = SimpleNamespace(SapModel=FakeSapModel([]), analyze=FakeAnalyze([]))
+    etabs = FakeEtabs([])
 
     def failing_control(context):
         raise LookupError("missing table")
@@ -150,7 +162,7 @@ def test_etabs_evaluator_attributes_control_callback_errors():
 def test_etabs_evaluator_supports_progress_and_cancellation_hooks():
     calls = []
     progress = []
-    etabs = SimpleNamespace(SapModel=FakeSapModel(calls), analyze=FakeAnalyze(calls))
+    etabs = FakeEtabs(calls)
     cancelled = False
     evaluator = ETABSConcreteEvaluator(
         etabs,

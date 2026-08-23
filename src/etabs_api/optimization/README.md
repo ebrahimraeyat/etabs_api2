@@ -60,13 +60,15 @@ from typing import Any
 from etabs_api.etabs_obj import EtabsModel
 from etabs_api.optimization import (
     ConcreteMember,
-    ControlResult,
     ControlSpec,
     ETABSConcreteEvaluator,
+    ETABSMaterialCostCollector,
     GroupedConcreteOptimizationConfig,
+    MaterialCostConfig,
     OptimizationSettings,
     PropertyGroup,
-    QuantityResult,
+    design_results_control,
+    make_column_pmm_control,
     run_concrete_optimization,
 )
 
@@ -84,6 +86,18 @@ FIXED_TIE_MATERIAL = "OPT_TIE_FY300"
 FIXED_TIE_SIZE = "10"
 FIXED_TIE_SPACING = 100.0
 FIXED_COVER = 40.0
+PMM_LIMIT = 1.05
+
+# Prices use one project-defined currency. Concrete is priced per m3 and
+# reinforcement per kg. All bar sizes currently have the same price, while
+# the mapping preserves support for future size-specific prices.
+MATERIAL_COSTS = MaterialCostConfig(
+    concrete_prices={30: 100.0, 40: 120.0},
+    default_rebar_price=1.0,
+    rebar_prices={20: 1.0, 25: 1.0},
+    concrete_density=2400.0,
+    steel_density=7850.0,
+)
 
 
 def _material_names(properties):
@@ -167,80 +181,6 @@ def apply_design(etabs: Any, design: dict[str, Any]) -> None:
             raise RuntimeError(
                 f"Could not assign section {section_name!r} to {frame_name!r}: {result}"
             )
-
-
-def _has_design_error(summary) -> bool:
-    if summary is None or summary.empty:
-        return True
-    errors = summary["ErrorSummary"].fillna("").astype(str).str.strip()
-    return bool(errors.ne("").any())
-
-
-def collect_quantities(context) -> QuantityResult:
-    """Read fresh ETABS design summaries once and share them with controls."""
-    beam_summaries = {}
-    column_summaries = {}
-    required_rebar_index = 0.0
-    design_failures = 0
-
-    for frame_name in BEAM_NAMES:
-        summary = context.etabs.design.get_summary_results_beam(frame_name)
-        beam_summaries[frame_name] = summary
-        if _has_design_error(summary):
-            design_failures += 1
-            continue
-        required_rebar_index += float(summary["TopArea"].astype(float).max())
-        required_rebar_index += float(summary["BotArea"].astype(float).max())
-        required_rebar_index += float(summary["VMajorArea"].astype(float).max())
-
-    for frame_name in COLUMN_NAMES:
-        summary = context.etabs.design.get_summary_results_column(frame_name)
-        column_summaries[frame_name] = summary
-        if _has_design_error(summary):
-            design_failures += 1
-            continue
-        required_rebar_index += float(summary["PMMArea"].astype(float).max())
-
-    context.cache["beam_summaries"] = beam_summaries
-    context.cache["column_summaries"] = column_summaries
-    context.cache["design_failures"] = design_failures
-
-    # This example minimizes a required-area index. A production application
-    # should replace it with kg, cost, or embodied carbon using member lengths,
-    # selected bar layouts, and project unit conversions.
-    return QuantityResult(
-        rebar_quantity=required_rebar_index,
-        details={"quantity_basis": "required reinforcement area envelope"},
-    )
-
-
-def column_pmm_control(context) -> ControlResult:
-    """Return the maximum PMM demand/capacity value from fresh design results."""
-    maximum_ratio = 0.0
-    critical_column = None
-    for frame_name, summary in context.cache["column_summaries"].items():
-        if summary is None or summary.empty:
-            continue
-        ratios = summary["PMMRatio"].astype(float)
-        frame_maximum = float(ratios.max())
-        if frame_maximum > maximum_ratio:
-            maximum_ratio = frame_maximum
-            critical_column = frame_name
-    return ControlResult(
-        value=maximum_ratio,
-        limit=1.0,
-        details={"critical_column": critical_column},
-    )
-
-
-def design_results_control(context) -> ControlResult:
-    """Treat missing or failed ETABS design summaries as a hard constraint."""
-    failures = context.cache["design_failures"]
-    return ControlResult(
-        value=float(failures + 1),
-        limit=1.0,
-        details={"failed_members": failures},
-    )
 
 
 etabs = EtabsModel(attach_to_instance=True, backup=True, software="ETABS")
@@ -332,10 +272,14 @@ progress = []
 evaluator = ETABSConcreteEvaluator(
     etabs,
     apply_design,
-    quantity_collector=collect_quantities,
+    quantity_collector=ETABSMaterialCostCollector(MATERIAL_COSTS),
     controls=(
         ControlSpec("design_results", design_results_control, policy="hard"),
-        ControlSpec("column_pmm", column_pmm_control, policy="hard"),
+        ControlSpec(
+            "column_pmm",
+            make_column_pmm_control(PMM_LIMIT),
+            policy="hard",
+        ),
     ),
     cancel_requested=lambda: cancel_requested,
 )
@@ -369,6 +313,27 @@ _, output_path = etabs.save_in_folder_and_add_name(
 )
 print("Saved optimized model:", output_path)
 ```
+
+### Material cost basis
+
+`ETABSMaterialCostCollector` expects ETABS dimensions in `N-mm`; the evaluator
+sets those units before applying every candidate. It reports reinforcement in
+kg, concrete in m3, concrete mass in kg, and cost in the project currency.
+Concrete prices are per m3 and reinforcement prices are per kg.
+
+Concrete volume is calculated from each decoded member's width, height, and
+ETABS object length. Required longitudinal reinforcement uses the ETABS design
+envelopes: `TopArea + BotArea` for beams and `PMMArea` for columns. These areas
+are multiplied by member length and steel density. Shear reinforcement, ties,
+laps, anchorage, waste, and code detailing are intentionally excluded at this
+stage and can be added later by a higher-level detailing/quantity callback.
+
+`default_rebar_price` provides one common price for all sizes. A value in
+`rebar_prices` overrides it when the decoded member has that exact
+`longitudinal_bar_size`, so differentiated prices require no API change.
+`concrete_density` defaults to `2400 kg/m3` and `steel_density` to
+`7850 kg/m3`. Density affects reported mass; concrete cost remains volume
+multiplied by its strength-specific unit price.
 
 Save the example as a script in the higher-level application and run it with
 the same environment in which `etabs_api` is installed:
@@ -415,6 +380,9 @@ feasible sample has been observed.
 Every control has the same contract:
 
 ```python
+from etabs_api.optimization import ControlResult
+
+
 def project_control(context):
     value = read_or_calculate_from_fresh_etabs_results(context)
     return ControlResult(value=value, limit=project_limit, details={...})

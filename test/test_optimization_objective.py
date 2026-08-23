@@ -67,6 +67,21 @@ def test_concrete_objective_scores_unknown_structured_control():
 
 
 @pytest.mark.unit
+def test_concrete_objective_uses_explicit_material_cost_when_available():
+    objective = ConcreteObjective(
+        _config(),
+        lambda design: ConcreteEvaluation(
+            rebar_quantity=100,
+            concrete_quantity=20,
+            material_cost=345.5,
+        ),
+    )
+
+    assert objective([0, 0]) == 345.5
+    assert objective.records[0].as_dict()["material_cost"] == 345.5
+
+
+@pytest.mark.unit
 def test_concrete_objective_separates_hard_violation_from_material_score():
     objective = ConcreteObjective(
         _config(),

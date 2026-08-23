@@ -17,6 +17,7 @@ class ConcreteEvaluation:
     rebar_quantity: float
     concrete_quantity: float = 0.0
     design_failures: int = 0
+    material_cost: Optional[float] = None
     control_ratios: Mapping[str, float] = field(default_factory=dict)
     controls: Mapping[str, EvaluatedControl] = field(default_factory=dict)
     details: Mapping[str, Any] = field(default_factory=dict)
@@ -26,6 +27,9 @@ class ConcreteEvaluation:
             raise ValueError("Material quantities must be finite")
         if self.rebar_quantity < 0 or self.concrete_quantity < 0:
             raise ValueError("Material quantities cannot be negative")
+        if self.material_cost is not None:
+            if not np.isfinite(self.material_cost) or self.material_cost < 0:
+                raise ValueError("Material cost must be finite and non-negative")
         if not isinstance(self.design_failures, Integral) or isinstance(self.design_failures, bool):
             raise TypeError("design_failures must be an integer")
         if self.design_failures < 0:
@@ -71,6 +75,7 @@ class EvaluationRecord:
             "design": dict(self.design),
             "rebar_quantity": self.evaluation.rebar_quantity,
             "concrete_quantity": self.evaluation.concrete_quantity,
+            "material_cost": self.evaluation.material_cost,
             "design_failures": self.evaluation.design_failures,
             "objective": self.fitness.objective,
             "soft_penalty": self.fitness.soft_penalty,
@@ -108,10 +113,13 @@ class ConcreteObjective:
             raise TypeError("Concrete evaluator must return ConcreteEvaluation")
 
         weights = self.config.objective_weights
-        base_score = (
-            weights.rebar * evaluation.rebar_quantity
-            + weights.concrete * evaluation.concrete_quantity
-        )
+        if evaluation.material_cost is None:
+            base_score = (
+                weights.rebar * evaluation.rebar_quantity
+                + weights.concrete * evaluation.concrete_quantity
+            )
+        else:
+            base_score = evaluation.material_cost
         soft_violation = float(evaluation.design_failures)
         hard_violation = 0.0
         has_hard_controls = False

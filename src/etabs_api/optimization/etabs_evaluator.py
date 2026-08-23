@@ -38,6 +38,7 @@ class ETABSConcreteEvaluator:
         controls: Sequence[ControlSpec] = (),
         cancel_requested: Optional[CancellationPredicate] = None,
         progress_callback: Optional[ProgressCallback] = None,
+        model_units: Optional[tuple[str, str]] = ("N", "mm"),
     ) -> None:
         if (collect_evaluation is None) == (quantity_collector is None):
             raise ValueError(
@@ -53,10 +54,13 @@ class ETABSConcreteEvaluator:
         self.controls = tuple(controls)
         self.cancel_requested = cancel_requested
         self.progress_callback = progress_callback
+        self.model_units = model_units
 
     def __call__(self, design: Mapping[str, Any]) -> ConcreteEvaluation:
         if self.cancel_requested is not None and self.cancel_requested():
             raise OptimizationCancelled("Optimization cancelled before ETABS evaluation")
+        if self.model_units is not None:
+            self.etabs.set_current_unit(*self.model_units)
         sap_model = self.etabs.SapModel
         sap_model.SetModelIsLocked(False)
         self.apply_design(self.etabs, design)
@@ -101,6 +105,7 @@ class ETABSConcreteEvaluator:
         evaluation = ConcreteEvaluation(
             rebar_quantity=quantities.rebar_quantity,
             concrete_quantity=quantities.concrete_quantity,
+            material_cost=quantities.material_cost,
             design_failures=quantities.design_failures,
             control_ratios={
                 name: control.result.ratio for name, control in evaluated_controls.items()
