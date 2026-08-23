@@ -66,7 +66,9 @@ class ETABSConcreteEvaluator:
             raise RuntimeError(f"ETABS failed to delete previous analysis results: {delete_result}")
         analysis_result = self.etabs.analyze.run_analysis()
         if analysis_result not in (None, 0):
-            raise RuntimeError(f"ETABS analysis failed: {analysis_result}")
+            retry_result = self.etabs.analyze.run_analysis()
+            if retry_result not in (None, 0):
+                raise RuntimeError(f"ETABS analysis failed: {retry_result}")
         design_result = sap_model.DesignConcrete.StartDesign()
         if design_result not in (None, 0):
             raise RuntimeError(f"ETABS concrete design failed: {design_result}")
