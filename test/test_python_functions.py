@@ -1,4 +1,5 @@
 import sys
+import zipfile
 from pathlib import Path
 import pytest
 
@@ -6,6 +7,13 @@ etabs_api_path = Path(__file__).parent.parent / 'src'
 sys.path.insert(0, str(etabs_api_path))
 
 from etabs_api import python_functions
+
+
+def _write_files(folder, filenames):
+    for filename in filenames:
+        file_path = folder / filename
+        file_path.parent.mkdir(parents=True, exist_ok=True)
+        file_path.write_text(filename)
 
 
 def test_flatten_list():
@@ -76,5 +84,42 @@ def test_get_sign_of_value():
     assert python_functions.get_sign_of_value(-.01) == '-'
     assert python_functions.get_sign_of_value(.01) == '+'
     assert python_functions.get_sign_of_value(-.001) == python_functions.get_sign_of_value(.001)
+
+def test_zip_files_default_extensions(tmp_path):
+    _write_files(
+        tmp_path,
+        ['model.EDB', 'report.docx', 'safe.FDB', 'plan.DWG', 'calc.PDF', 'ignore.txt'],
+    )
+
+    zip_path = python_functions.zip_files(tmp_path, prefix='pre_', suffix='_suf')
+
+    assert zip_path == tmp_path / f'pre_{tmp_path.name}_suf.zip'
+    with zipfile.ZipFile(zip_path) as archive:
+        assert set(archive.namelist()) == {'model.EDB', 'report.docx', 'safe.FDB', 'plan.DWG', 'calc.PDF'}
+
+def test_zip_files_custom_extensions_without_dot(tmp_path):
+    _write_files(tmp_path, ['model.EDB', 'image.png', 'notes.txt'])
+
+    zip_path = python_functions.zip_files(tmp_path, extensions=['png', '.txt'])
+
+    with zipfile.ZipFile(zip_path) as archive:
+        assert set(archive.namelist()) == {'image.png', 'notes.txt'}
+
+def test_zip_files_uses_etabs_model_folder_when_folder_not_provided(tmp_path):
+    class MockSapModel:
+        @staticmethod
+        def GetModelFilename():
+            return str(tmp_path / 'main.EDB')
+
+    class Etabs:
+        SapModel = MockSapModel
+
+    _write_files(tmp_path, ['main.EDB', 'report.PDF', 'ignore.txt'])
+
+    zip_path = python_functions.zip_files(etabs=Etabs(), suffix='_archive')
+
+    assert zip_path == tmp_path / 'main_archive.zip'
+    with zipfile.ZipFile(zip_path) as archive:
+        assert set(archive.namelist()) == {'main.EDB', 'report.PDF'}
 if __name__ == "__main__":
     test_filter_and_sort()
