@@ -68,9 +68,9 @@ class GeometryExtractor:
     
     # Default RGB colors (0-1 range)
     DEFAULT_COLORS = {
-        'beam': (0.12, 0.47, 0.71),      # Blue
-        'column': (1.0, 0.50, 0.05),     # Orange
-        'brace': (0.0, 0.50, 0.80),      # Cyan
+        'beam': (1.0, 1.0, 0.0),         # Yellow
+        'column': (0.0, 0.6, 0.0),       # Green
+        'brace': (1.0, 1.0, 0.0),        # Yellow
         'wall': (1.0, 0.0, 0.0),         # Red
         'floor': (0.80, 0.80, 0.80),     # Gray
         'slab': (0.80, 0.80, 0.80),      # Gray
