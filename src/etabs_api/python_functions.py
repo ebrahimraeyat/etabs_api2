@@ -45,11 +45,15 @@ def zip_files(
         prefix: str='',
         suffix: str='',
         output_path: Union[str, Path, None]=None,
+        preserve_structure: bool=True,
         ) -> Path:
     '''
     Zip selected files.
 
     Relative filenames are resolved from the current ETABS model folder when etabs is provided.
+    When preserve_structure is True (default), each file keeps its subfolder path (relative to
+    the common parent of all selected files) inside the archive; when False, every file is
+    stored flat at the root of the archive.
     '''
     if filenames is None:
         raise ValueError('filenames must be provided.')
@@ -86,13 +90,27 @@ def zip_files(
             output_file = output_file.with_suffix('.zip')
     output_file.parent.mkdir(parents=True, exist_ok=True)
 
+    common_base = None
+    if preserve_structure:
+        resolved = [f.resolve() for f in selected_files]
+        if len(resolved) == 1:
+            common_base = resolved[0].parent
+        else:
+            try:
+                common_base = Path(os.path.commonpath([str(f) for f in resolved]))
+            except ValueError:
+                common_base = None
+
     with zipfile.ZipFile(output_file, 'w', compression=zipfile.ZIP_DEFLATED) as archive:
         for file_path in selected_files:
             if file_path.resolve() == output_file.resolve():
                 continue
-            try:
-                arcname = file_path.resolve().relative_to(base_folder.resolve()) if base_folder else file_path.name
-            except ValueError:
+            if common_base is not None:
+                try:
+                    arcname = file_path.resolve().relative_to(common_base)
+                except ValueError:
+                    arcname = file_path.name
+            else:
                 arcname = file_path.name
             archive.write(file_path, arcname)
 
