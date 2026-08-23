@@ -7,10 +7,13 @@ import numpy as np
 
 from .core import (
     Candidate,
+    FitnessValue,
     Objective,
     OptimizationResult,
     OptimizationSettings,
     Repair,
+    _best_fitness_index,
+    _coerce_fitness,
     _validated_bounds,
 )
 
@@ -103,9 +106,10 @@ def dgbm(
     optimization = settings.optimization
     lower, upper = _validated_bounds(lower_bound, upper_bound)
     rng = np.random.default_rng(optimization.seed)
-    cache: dict[tuple[float, ...], float] = {}
+    cache: dict[tuple[float, ...], FitnessValue] = {}
     samples: list[Candidate] = []
     sample_fitness: list[float] = []
+    sample_feasibility: list[bool] = []
     evaluations = 0
     surrogate_fits = 0
     screened_candidates = 0
@@ -127,18 +131,17 @@ def dgbm(
     def cache_key(candidate: Candidate) -> tuple[float, ...]:
         return tuple(float(value) for value in candidate)
 
-    def evaluate(candidate: Candidate) -> tuple[Candidate, float, bool]:
+    def evaluate(candidate: Candidate) -> tuple[Candidate, FitnessValue, bool]:
         nonlocal evaluations
         prepared = prepare(candidate)
         key = cache_key(prepared)
         if optimization.cache_evaluations and key in cache:
             return prepared, cache[key], False
-        fitness = float(objective(prepared.copy()))
-        if not np.isfinite(fitness):
-            raise ValueError("objective must return a finite fitness value")
+        fitness = _coerce_fitness(objective(prepared.copy()))
         evaluations += 1
         samples.append(prepared.copy())
-        sample_fitness.append(fitness)
+        sample_fitness.append(fitness.value)
+        sample_feasibility.append(fitness.feasible)
         if optimization.cache_evaluations:
             cache[key] = fitness
         return prepared, fitness, True
@@ -146,6 +149,8 @@ def dgbm(
     def fit_surrogate() -> Any:
         nonlocal surrogate_fits, last_fit_evaluation_count
         if len(samples) < settings.minimum_samples:
+            return None
+        if not any(sample_feasibility):
             return None
         if np.unique(sample_fitness).size < 2:
             return None
@@ -156,20 +161,21 @@ def dgbm(
         return model
 
     population = rng.uniform(lower, upper, size=(optimization.population_size, lower.size))
-    fitness = np.empty(optimization.population_size, dtype=float)
+    fitness: list[FitnessValue] = [FitnessValue(0.0)] * optimization.population_size
     for index in range(optimization.population_size):
         population[index], fitness[index], _ = evaluate(population[index])
 
-    best_index = int(np.argmin(fitness))
+    best_index = _best_fitness_index(fitness)
     best_candidate = population[best_index].copy()
-    best_fitness = float(fitness[best_index])
+    best_value = fitness[best_index]
+    best_fitness = best_value.value
     history = [best_fitness]
     iterations_without_improvement = 0
     stopped_early = False
     completed_iterations = 0
 
     for iteration in range(optimization.max_iterations):
-        iteration_start_fitness = best_fitness
+        iteration_start_rank = best_value.rank
         if (
             iteration >= settings.warmup_iterations
             and evaluations - last_fit_evaluation_count >= settings.retrain_interval
@@ -179,7 +185,7 @@ def dgbm(
                 surrogate = fitted
 
         proposals: list[tuple[int, Candidate]] = []
-        current_best = population[int(np.argmin(fitness))].copy()
+        current_best = population[_best_fitness_index(fitness)].copy()
         for organism_index in range(optimization.population_size):
             partner_index = organism_index
             while partner_index == organism_index:
@@ -254,16 +260,17 @@ def dgbm(
         for proposal_index in sorted(selected_indices):
             target_index, candidate = prepared[proposal_index]
             candidate, candidate_fitness, _ = evaluate(candidate)
-            if candidate_fitness < fitness[target_index]:
+            if candidate_fitness.rank < fitness[target_index].rank:
                 population[target_index] = candidate
                 fitness[target_index] = candidate_fitness
 
-        best_index = int(np.argmin(fitness))
+        best_index = _best_fitness_index(fitness)
         best_candidate = population[best_index].copy()
-        best_fitness = float(fitness[best_index])
+        best_value = fitness[best_index]
+        best_fitness = best_value.value
         history.append(best_fitness)
         completed_iterations = iteration + 1
-        if best_fitness < iteration_start_fitness:
+        if best_value.rank < iteration_start_rank:
             iterations_without_improvement = 0
         else:
             iterations_without_improvement += 1
@@ -279,9 +286,11 @@ def dgbm(
         iterations=completed_iterations,
         stopped_early=stopped_early,
         population=population.copy(),
-        population_fitness=fitness.copy(),
+        population_fitness=np.asarray([value.value for value in fitness]),
         metadata={
             "algorithm": "DGBM",
+            "best_feasible": best_value.feasible,
+            "best_hard_violation": best_value.hard_violation,
             "surrogate_fits": surrogate_fits,
             "screened_candidates": screened_candidates,
             "explored_candidates": explored_candidates,

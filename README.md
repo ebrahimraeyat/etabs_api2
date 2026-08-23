@@ -126,6 +126,61 @@ print(result.best_evaluation)
 
 For every new candidate, `ETABSConcreteEvaluator` unlocks the model, applies the design, deletes stale results, runs a fresh analysis and concrete design, and then calls `collect_evaluation`. Equivalent discrete candidates are cached by the optimizer.
 
+### Higher-level callback API
+
+Applications can supply independent quantity and control callbacks instead of one
+project-specific `collect_evaluation` function. The optimizer does not assign
+special meaning to control names; limits and ETABS extraction logic belong to
+the calling application.
+
+```python
+from etabs_api.optimization import (
+    ControlResult,
+    ControlSpec,
+    ETABSConcreteEvaluator,
+    QuantityResult,
+)
+
+def collect_quantities(context):
+    summary = context.etabs.database.read(
+        "Concrete Column Design Summary",
+        to_dataframe=True,
+    )
+    context.cache["column_summary"] = summary
+    return QuantityResult(
+        rebar_quantity=calculate_rebar_quantity(summary),
+        concrete_quantity=calculate_concrete_quantity(context.design),
+    )
+
+def column_stress_control(context):
+    summary = context.cache["column_summary"]
+    return ControlResult(
+        value=float(summary["PMMRatio"].max()),
+        limit=1.0,
+        details={"critical_column": summary.loc[summary["PMMRatio"].idxmax(), "Label"]},
+    )
+
+cancelled = False
+evaluator = ETABSConcreteEvaluator(
+    etabs,
+    apply_design,
+    quantity_collector=collect_quantities,
+    controls=(
+        ControlSpec("column_stress", column_stress_control, policy="hard"),
+        ControlSpec("project_drift", drift_control, policy="soft", penalty_weight=2.0),
+        ControlSpec("torsional_irregularity", torsion_control, policy="hard"),
+    ),
+    cancel_requested=lambda: cancelled,
+    progress_callback=lambda design, evaluation: update_ui(design, evaluation),
+)
+```
+
+The evaluator runs one analysis and concrete design per uncached candidate.
+Control callbacks run afterward and should only read results. Use
+`context.cache` to share expensive table reads between callbacks. Hard controls
+use feasibility-first ranking; soft controls add their weighted violation to
+the configured objective penalty.
+
 To enable LightGBM screening while preserving periodic real ETABS evaluations:
 
 ```python

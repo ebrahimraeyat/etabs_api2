@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from etabs_api.optimization import DGBMSettings, OptimizationSettings, dgbm
+from etabs_api.optimization import DGBMSettings, FitnessValue, OptimizationSettings, dgbm
 
 
 @pytest.mark.unit
@@ -61,3 +61,47 @@ def test_dgbm_cannot_stall_when_surrogate_rejects_every_candidate():
 def test_dgbm_settings_reject_invalid_screening_configuration():
     with pytest.raises(ValueError, match="exploration_rate"):
         DGBMSettings(exploration_rate=1.1).validate()
+
+
+@pytest.mark.unit
+def test_dgbm_prefers_feasible_candidate_over_cheaper_infeasible_candidate():
+    def objective(candidate):
+        if candidate[0] < 0.5:
+            return FitnessValue(objective=1, hard_violation=0.5)
+        return FitnessValue(objective=100)
+
+    result = dgbm(
+        objective,
+        [0],
+        [1],
+        settings=DGBMSettings(
+            optimization=OptimizationSettings(population_size=8, max_iterations=3, seed=4),
+            warmup_iterations=10,
+        ),
+    )
+
+    assert result.best_candidate[0] >= 0.5
+    assert result.best_fitness == 100
+    assert result.metadata["best_feasible"] is True
+
+
+@pytest.mark.unit
+def test_dgbm_does_not_screen_before_observing_feasible_sample():
+    result = dgbm(
+        lambda candidate: FitnessValue(
+            objective=float(np.sum(candidate**2)),
+            hard_violation=0.1,
+        ),
+        [-1],
+        [1],
+        settings=DGBMSettings(
+            optimization=OptimizationSettings(population_size=6, max_iterations=3, seed=8),
+            warmup_iterations=0,
+            minimum_samples=4,
+            retrain_interval=1,
+        ),
+    )
+
+    assert result.metadata["best_feasible"] is False
+    assert result.metadata["surrogate_fits"] == 0
+    assert result.metadata["screened_candidates"] == 0

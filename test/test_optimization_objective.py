@@ -5,7 +5,10 @@ from etabs_api.optimization import (
     ConcreteMemberGroup,
     ConcreteObjective,
     ConcreteOptimizationConfig,
+    ControlResult,
     DGBMSettings,
+    EvaluatedControl,
+    FitnessValue,
     OptimizationSettings,
     run_concrete_optimization,
 )
@@ -39,6 +42,49 @@ def test_concrete_objective_penalizes_failed_controls():
 
     assert feasible([0, 0]) == 120
     assert failed([0, 0]) > feasible([0, 0])
+
+
+@pytest.mark.unit
+def test_concrete_objective_scores_unknown_structured_control():
+    objective = ConcreteObjective(
+        _config(),
+        lambda design: ConcreteEvaluation(
+            rebar_quantity=100,
+            controls={
+                "user_defined_check": EvaluatedControl(
+                    result=ControlResult(value=3, limit=2),
+                    policy="soft",
+                    penalty_weight=4,
+                ),
+            },
+        ),
+    )
+
+    assert objective([0, 0]) == 20100
+
+
+@pytest.mark.unit
+def test_concrete_objective_separates_hard_violation_from_material_score():
+    objective = ConcreteObjective(
+        _config(),
+        lambda design: ConcreteEvaluation(
+            rebar_quantity=80,
+            controls={
+                "user_hard_check": EvaluatedControl(
+                    result=ControlResult(value=1.5, limit=1),
+                    policy="hard",
+                    penalty_weight=2,
+                ),
+            },
+        ),
+    )
+
+    fitness = objective([0, 0])
+
+    assert isinstance(fitness, FitnessValue)
+    assert fitness.value == 80
+    assert fitness.hard_violation == 1
+    assert fitness.feasible is False
 
 
 @pytest.mark.unit

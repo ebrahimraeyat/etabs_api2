@@ -1,14 +1,59 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any, Callable, Optional, Sequence
+from typing import Any, Callable, Optional, Sequence, Union
 
 import numpy as np
 
 
 Candidate = np.ndarray
-Objective = Callable[[Candidate], float]
 Repair = Callable[[Candidate], Candidate]
+
+
+@dataclass(frozen=True)
+class FitnessValue:
+    objective: float
+    soft_penalty: float = 0.0
+    hard_violation: float = 0.0
+
+    def __post_init__(self) -> None:
+        if not np.isfinite(self.objective):
+            raise ValueError("Fitness objective must be finite")
+        if not np.isfinite(self.soft_penalty) or self.soft_penalty < 0:
+            raise ValueError("Fitness soft_penalty must be finite and non-negative")
+        if not np.isfinite(self.hard_violation) or self.hard_violation < 0:
+            raise ValueError("Fitness hard_violation must be finite and non-negative")
+
+    @property
+    def value(self) -> float:
+        return self.objective + self.soft_penalty
+
+    @property
+    def feasible(self) -> bool:
+        return self.hard_violation == 0
+
+    @property
+    def rank(self) -> tuple[float, float, float]:
+        if self.feasible:
+            return 0.0, 0.0, self.value
+        return 1.0, self.hard_violation, self.value
+
+
+ObjectiveResult = Union[float, FitnessValue]
+Objective = Callable[[Candidate], ObjectiveResult]
+
+
+def _coerce_fitness(value: ObjectiveResult) -> FitnessValue:
+    if isinstance(value, FitnessValue):
+        return value
+    scalar = float(value)
+    if not np.isfinite(scalar):
+        raise ValueError("objective must return a finite fitness value")
+    return FitnessValue(objective=scalar)
+
+
+def _best_fitness_index(fitness: Sequence[FitnessValue]) -> int:
+    return min(range(len(fitness)), key=lambda index: fitness[index].rank)
 
 
 @dataclass(frozen=True)
@@ -76,7 +121,7 @@ def sos(
     settings.validate()
     lower, upper = _validated_bounds(lower_bound, upper_bound)
     rng = np.random.default_rng(settings.seed)
-    cache: dict[tuple[float, ...], float] = {}
+    cache: dict[tuple[float, ...], FitnessValue] = {}
     evaluations = 0
 
     def prepare(candidate: Candidate) -> Candidate:
@@ -88,37 +133,36 @@ def sos(
             prepared = np.clip(prepared, lower, upper)
         return prepared
 
-    def evaluate(candidate: Candidate) -> tuple[Candidate, float]:
+    def evaluate(candidate: Candidate) -> tuple[Candidate, FitnessValue]:
         nonlocal evaluations
         prepared = prepare(candidate)
         key = tuple(float(value) for value in prepared)
         if settings.cache_evaluations and key in cache:
             return prepared, cache[key]
-        fitness = float(objective(prepared.copy()))
-        if not np.isfinite(fitness):
-            raise ValueError("objective must return a finite fitness value")
+        fitness = _coerce_fitness(objective(prepared.copy()))
         evaluations += 1
         if settings.cache_evaluations:
             cache[key] = fitness
         return prepared, fitness
 
     population = rng.uniform(lower, upper, size=(settings.population_size, lower.size))
-    fitness = np.empty(settings.population_size, dtype=float)
+    fitness: list[FitnessValue] = [FitnessValue(0.0)] * settings.population_size
     for index in range(settings.population_size):
         population[index], fitness[index] = evaluate(population[index])
 
-    best_index = int(np.argmin(fitness))
+    best_index = _best_fitness_index(fitness)
     best_candidate = population[best_index].copy()
-    best_fitness = float(fitness[best_index])
+    best_value = fitness[best_index]
+    best_fitness = best_value.value
     history = [best_fitness]
     iterations_without_improvement = 0
     stopped_early = False
     completed_iterations = 0
 
     for iteration in range(settings.max_iterations):
-        iteration_start_fitness = best_fitness
+        iteration_start_rank = best_value.rank
         for organism_index in range(settings.population_size):
-            best_index = int(np.argmin(fitness))
+            best_index = _best_fitness_index(fitness)
             best_candidate = population[best_index].copy()
 
             partner_index = organism_index
@@ -135,10 +179,10 @@ def sos(
             )
             candidate_one, candidate_one_fitness = evaluate(candidate_one)
             candidate_two, candidate_two_fitness = evaluate(candidate_two)
-            if candidate_one_fitness < fitness[organism_index]:
+            if candidate_one_fitness.rank < fitness[organism_index].rank:
                 population[organism_index] = candidate_one
                 fitness[organism_index] = candidate_one_fitness
-            if candidate_two_fitness < fitness[partner_index]:
+            if candidate_two_fitness.rank < fitness[partner_index].rank:
                 population[partner_index] = candidate_two
                 fitness[partner_index] = candidate_two_fitness
 
@@ -149,7 +193,7 @@ def sos(
                 best_candidate - population[partner_index]
             )
             candidate, candidate_fitness = evaluate(candidate)
-            if candidate_fitness < fitness[organism_index]:
+            if candidate_fitness.rank < fitness[organism_index].rank:
                 population[organism_index] = candidate
                 fitness[organism_index] = candidate_fitness
 
@@ -161,16 +205,17 @@ def sos(
             mutation_indices = rng.permutation(lower.size)[:mutation_count]
             parasite[mutation_indices] = rng.uniform(lower[mutation_indices], upper[mutation_indices])
             parasite, parasite_fitness = evaluate(parasite)
-            if parasite_fitness < fitness[host_index]:
+            if parasite_fitness.rank < fitness[host_index].rank:
                 population[host_index] = parasite
                 fitness[host_index] = parasite_fitness
 
-        best_index = int(np.argmin(fitness))
+        best_index = _best_fitness_index(fitness)
         best_candidate = population[best_index].copy()
-        best_fitness = float(fitness[best_index])
+        best_value = fitness[best_index]
+        best_fitness = best_value.value
         history.append(best_fitness)
         completed_iterations = iteration + 1
-        if best_fitness < iteration_start_fitness:
+        if best_value.rank < iteration_start_rank:
             iterations_without_improvement = 0
         else:
             iterations_without_improvement += 1
@@ -186,5 +231,9 @@ def sos(
         iterations=completed_iterations,
         stopped_early=stopped_early,
         population=population.copy(),
-        population_fitness=fitness.copy(),
+        population_fitness=np.asarray([value.value for value in fitness]),
+        metadata={
+            "best_feasible": best_value.feasible,
+            "best_hard_violation": best_value.hard_violation,
+        },
     )

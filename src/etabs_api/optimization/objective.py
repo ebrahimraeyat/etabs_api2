@@ -6,7 +6,8 @@ from typing import Any, Callable, Mapping, Optional
 import numpy as np
 
 from .concrete import ConcreteOptimizationConfig, DesignSpace
-from .core import OptimizationResult, OptimizationSettings, sos
+from .contracts import EvaluatedControl
+from .core import FitnessValue, ObjectiveResult, OptimizationResult, OptimizationSettings, sos
 from .dgbm import DGBMSettings, dgbm
 
 
@@ -16,6 +17,7 @@ class ConcreteEvaluation:
     concrete_quantity: float = 0.0
     design_failures: int = 0
     control_ratios: Mapping[str, float] = field(default_factory=dict)
+    controls: Mapping[str, EvaluatedControl] = field(default_factory=dict)
     details: Mapping[str, Any] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
@@ -40,7 +42,7 @@ class ConcreteObjective:
         self.design_space = design_space or config.design_space()
         self.evaluations: list[tuple[dict[str, Any], ConcreteEvaluation, float]] = []
 
-    def __call__(self, candidate: np.ndarray) -> float:
+    def __call__(self, candidate: np.ndarray) -> ObjectiveResult:
         design = self.design_space.decode(candidate)
         evaluation = self.evaluator(design)
         if not isinstance(evaluation, ConcreteEvaluation):
@@ -51,19 +53,36 @@ class ConcreteObjective:
             weights.rebar * evaluation.rebar_quantity
             + weights.concrete * evaluation.concrete_quantity
         )
-        limits = self.config.controls
-        known_limits = {
-            "drift": limits.drift_ratio,
-            "torsion": limits.torsion_ratio,
-            "joint_shear": limits.joint_shear_ratio,
-            "column_pmm": limits.column_pmm_ratio,
-        }
-        violation = float(evaluation.design_failures)
-        for name, ratio in evaluation.control_ratios.items():
-            limit = known_limits.get(name, 1.0)
-            violation += max(0.0, float(ratio) / limit - 1.0)
-        score = base_score + self.config.penalty_multiplier * violation
+        soft_violation = float(evaluation.design_failures)
+        hard_violation = 0.0
+        has_hard_controls = False
+        if evaluation.controls:
+            for control in evaluation.controls.values():
+                if control.policy == "hard":
+                    has_hard_controls = True
+                    hard_violation += control.weighted_violation
+                else:
+                    soft_violation += control.weighted_violation
+        else:
+            limits = self.config.controls
+            known_limits = {
+                "drift": limits.drift_ratio,
+                "torsion": limits.torsion_ratio,
+                "joint_shear": limits.joint_shear_ratio,
+                "column_pmm": limits.column_pmm_ratio,
+            }
+            for name, ratio in evaluation.control_ratios.items():
+                limit = known_limits.get(name, 1.0)
+                soft_violation += max(0.0, float(ratio) / limit - 1.0)
+        soft_penalty = self.config.penalty_multiplier * soft_violation
+        score = base_score + soft_penalty
         self.evaluations.append((design, evaluation, score))
+        if has_hard_controls:
+            return FitnessValue(
+                objective=base_score,
+                soft_penalty=soft_penalty,
+                hard_violation=hard_violation,
+            )
         return score
 
 

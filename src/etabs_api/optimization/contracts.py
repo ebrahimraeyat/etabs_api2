@@ -1,0 +1,92 @@
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Any, Callable, Literal, Mapping
+
+import numpy as np
+
+
+ControlPolicy = Literal["soft", "hard"]
+
+
+class OptimizationCancelled(RuntimeError):
+    pass
+
+
+@dataclass(frozen=True)
+class EvaluationContext:
+    etabs: Any
+    design: Mapping[str, Any]
+    cache: dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class QuantityResult:
+    rebar_quantity: float
+    concrete_quantity: float = 0.0
+    design_failures: int = 0
+    details: Mapping[str, Any] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        if not np.isfinite(self.rebar_quantity) or not np.isfinite(self.concrete_quantity):
+            raise ValueError("Material quantities must be finite")
+        if self.rebar_quantity < 0 or self.concrete_quantity < 0:
+            raise ValueError("Material quantities cannot be negative")
+        if self.design_failures < 0:
+            raise ValueError("design_failures cannot be negative")
+
+
+@dataclass(frozen=True)
+class ControlResult:
+    value: float
+    limit: float
+    details: Mapping[str, Any] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        if not np.isfinite(self.value) or not np.isfinite(self.limit):
+            raise ValueError("Control value and limit must be finite")
+        if self.limit <= 0:
+            raise ValueError("Control limit must be positive")
+
+    @property
+    def ratio(self) -> float:
+        return self.value / self.limit
+
+    @property
+    def violation(self) -> float:
+        return max(0.0, self.ratio - 1.0)
+
+    @property
+    def passed(self) -> bool:
+        return self.value <= self.limit
+
+
+ControlCallback = Callable[[EvaluationContext], ControlResult]
+QuantityCollector = Callable[[EvaluationContext], QuantityResult]
+
+
+@dataclass(frozen=True)
+class ControlSpec:
+    name: str
+    callback: ControlCallback = field(repr=False)
+    policy: ControlPolicy = "soft"
+    penalty_weight: float = 1.0
+
+    def __post_init__(self) -> None:
+        if not self.name:
+            raise ValueError("Control name cannot be empty")
+        if self.policy not in ("soft", "hard"):
+            raise ValueError("Control policy must be 'soft' or 'hard'")
+        if not np.isfinite(self.penalty_weight) or self.penalty_weight <= 0:
+            raise ValueError("Control penalty_weight must be positive and finite")
+
+
+@dataclass(frozen=True)
+class EvaluatedControl:
+    result: ControlResult
+    policy: ControlPolicy
+    penalty_weight: float
+
+    @property
+    def weighted_violation(self) -> float:
+        return self.penalty_weight * self.result.violation

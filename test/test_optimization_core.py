@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from etabs_api.optimization import OptimizationSettings, sos
+from etabs_api.optimization import FitnessValue, OptimizationSettings, sos
 
 
 @pytest.mark.unit
@@ -51,6 +51,25 @@ def test_sos_stops_after_patience_without_improvement():
     assert result.stopped_early is True
     assert result.iterations == 2
     assert len(result.fitness_history) == 3
+
+
+@pytest.mark.unit
+def test_sos_prefers_feasible_candidate_over_cheaper_infeasible_candidate():
+    def objective(candidate):
+        if candidate[0] < 0.5:
+            return FitnessValue(objective=1, hard_violation=0.5)
+        return FitnessValue(objective=100)
+
+    result = sos(
+        objective,
+        [0],
+        [1],
+        settings=OptimizationSettings(population_size=8, max_iterations=3, seed=4),
+    )
+
+    assert result.best_candidate[0] >= 0.5
+    assert result.best_fitness == 100
+    assert result.metadata["best_feasible"] is True
 
 
 @pytest.mark.unit

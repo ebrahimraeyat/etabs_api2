@@ -3,7 +3,12 @@ from types import SimpleNamespace
 import pytest
 
 from etabs_api import run_optimization
-from etabs_api.optimization import ConcreteEvaluation, ETABSConcreteEvaluator
+from etabs_api.optimization import (
+    ControlResult,
+    ControlSpec,
+    ETABSConcreteEvaluator,
+    QuantityResult,
+)
 from shayesteh import etabs, open_etabs_file
 
 
@@ -37,11 +42,36 @@ def test_internal_evaluator_runs_fresh_analysis_and_design():
     def apply_design(model, design):
         assert design == {"baseline": True}
 
-    def collect_evaluation(model, design):
-        assert model.SapModel.DesignConcrete.GetResultsAvailable() is True
-        return ConcreteEvaluation(rebar_quantity=0, details={"model": model.get_filename_with_suffix()})
+    def collect_quantities(context):
+        assert context.etabs.SapModel.DesignConcrete.GetResultsAvailable() is True
+        context.cache["results_available"] = True
+        return QuantityResult(
+            rebar_quantity=0,
+            details={"model": context.etabs.get_filename_with_suffix()},
+        )
 
-    evaluator = ETABSConcreteEvaluator(etabs, apply_design, collect_evaluation)
+    def first_control(context):
+        assert context.cache["results_available"] is True
+        context.cache["first_control_ran"] = True
+        return ControlResult(value=0.8, limit=1.0)
+
+    def second_control(context):
+        assert context.cache["first_control_ran"] is True
+        return ControlResult(value=1.1, limit=1.0)
+
+    evaluator = ETABSConcreteEvaluator(
+        etabs,
+        apply_design,
+        quantity_collector=collect_quantities,
+        controls=(
+            ControlSpec("first_project_control", first_control),
+            ControlSpec("second_project_control", second_control, policy="hard"),
+        ),
+    )
     evaluation = evaluator({"baseline": True})
 
     assert evaluation.details["model"].startswith("test")
+    assert evaluation.control_ratios == {
+        "first_project_control": 0.8,
+        "second_project_control": 1.1,
+    }
