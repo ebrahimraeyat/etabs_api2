@@ -111,7 +111,11 @@ def run_concrete_optimization(
     else:
         raise ValueError("algorithm must be 'SOS' or 'DGBM'")
     best_design = design_space.decode(result.best_candidate)
-    best_evaluation = evaluator(best_design)
+    best_evaluation = next(
+        evaluation
+        for design, evaluation, _ in reversed(objective.evaluations)
+        if design == best_design
+    )
     return ConcreteOptimizationResult(
         optimization=result,
         best_design=best_design,

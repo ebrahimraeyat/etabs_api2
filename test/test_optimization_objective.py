@@ -44,8 +44,11 @@ def test_concrete_objective_penalizes_failed_controls():
 @pytest.mark.unit
 def test_concrete_optimization_selects_lowest_rebar_feasible_design():
     config = _config()
+    evaluator_calls = 0
 
     def evaluator(design):
+        nonlocal evaluator_calls
+        evaluator_calls += 1
         section = design["B1.section"]
         diameter = design["B1.longitudinal_diameter"]
         rebar = {16: 100, 20: 115}[diameter] + (section[0] - 500) / 10
@@ -64,6 +67,7 @@ def test_concrete_optimization_selects_lowest_rebar_feasible_design():
     }
     assert result.best_evaluation.rebar_quantity == 105
     assert result.optimization.evaluations <= 6
+    assert evaluator_calls == result.optimization.evaluations
 
 
 @pytest.mark.unit
