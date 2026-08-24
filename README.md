@@ -77,6 +77,8 @@ from etabs_api.optimization import (
     PropertyGroup,
     design_results_control,
     make_column_pmm_control,
+    make_drift_control,
+    make_joint_shear_control,
     run_concrete_optimization,
 )
 
@@ -166,6 +168,8 @@ evaluator = ETABSConcreteEvaluator(
             make_column_pmm_control(limit=1.05),
             policy="hard",
         ),
+        ControlSpec("drift", make_drift_control(), policy="hard"),
+        ControlSpec("joint_shear", make_joint_shear_control(), policy="hard"),
     ),
 )
 result = run_concrete_optimization(

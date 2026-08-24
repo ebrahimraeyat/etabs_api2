@@ -69,6 +69,8 @@ from etabs_api.optimization import (
     PropertyGroup,
     design_results_control,
     make_column_pmm_control,
+    make_drift_control,
+    make_joint_shear_control,
     run_concrete_optimization,
 )
 
@@ -280,6 +282,8 @@ evaluator = ETABSConcreteEvaluator(
             make_column_pmm_control(PMM_LIMIT),
             policy="hard",
         ),
+        ControlSpec("drift", make_drift_control(), policy="hard"),
+        ControlSpec("joint_shear", make_joint_shear_control(), policy="hard"),
     ),
     cancel_requested=lambda: cancel_requested,
 )
@@ -334,6 +338,22 @@ stage and can be added later by a higher-level detailing/quantity callback.
 `concrete_density` defaults to `2400 kg/m3` and `steel_density` to
 `7850 kg/m3`. Density affects reported mass; concrete cost remains volume
 multiplied by its strength-specific unit price.
+
+### Drift and joint shear
+
+`make_drift_control(settings=None)` reads the saved GUI settings from ETABS when
+no dictionary is supplied. It creates the period file and follows the saved
+static or dynamic mode, load cases, story count, `Cd` values, structure type,
+and response-spectrum scale factors. The GUI can instead pass its settings
+dictionary directly. It can also pass a `result_provider` callback to own the
+period-file and scaling workflow while the optimizer evaluates the returned
+drift table.
+
+The drift control uses `Max Drift` when the torsion ratio is greater than
+`1.2`; otherwise it uses `Avg Drift`. It compares the selected value with
+`Allowable Drift`. `make_joint_shear_control()` compares the maximum of
+`JSMajRatio` and `JSMinRatio` with its default limit of `1.0`. Missing result
+tables fail both controls.
 
 Save the example as a script in the higher-level application and run it with
 the same environment in which `etabs_api` is installed:

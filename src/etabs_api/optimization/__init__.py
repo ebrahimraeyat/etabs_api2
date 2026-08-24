@@ -37,6 +37,11 @@ from .objective import (
 	ConcreteOptimizationResult,
 	run_concrete_optimization,
 )
+from .structural_controls import (
+	collect_drift_results,
+	make_drift_control,
+	make_joint_shear_control,
+)
 
 __all__ = [
 	"ConcreteMember",
@@ -70,8 +75,11 @@ __all__ = [
 	"QuantityResult",
 	"PropertyGroup",
 	"run_concrete_optimization",
+	"collect_drift_results",
 	"design_results_control",
 	"dgbm",
 	"make_column_pmm_control",
+	"make_drift_control",
+	"make_joint_shear_control",
 	"sos",
 ]
