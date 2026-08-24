@@ -105,6 +105,9 @@ class FakeDriftEtabs:
     def get_first_system_seismic_drift(self, settings):
         return "EX", "EXN", "EXP", "EY", "EYN", "EYP"
 
+    def get_second_system_seismic_drift(self, settings):
+        return "EX2", "EXN2", "EXP2", "EY2", "EYN2", "EYP2"
+
     def get_dynamic_drift_loadcases(self, settings):
         return "SX", "SXE", "SY", "SYE"
 
@@ -175,9 +178,6 @@ def test_period_file_workflow_keeps_primary_system_cd_values():
         "cdx1": 6.5,
         "cdy1": 6.5,
     }
-    etabs.get_second_system_seismic_drift = lambda saved: (
-        "EX2", "EXN2", "EXP2", "EY2", "EYN2", "EYP2"
-    )
 
     collect_drift_results(etabs, settings)
 
