@@ -398,8 +398,21 @@ class FrameObj:
         return float(x), float(y), float(z)
 
     def _get_connected_beams(self, column_name: str) -> List[str]:
-        connected_frames = self.SapModel.FrameObj.GetConnectedFrames(column_name)[1] or []
-        return [name for name in connected_frames if self.is_beam(name)]
+        connected_beams = []
+        for point_name in self._get_frame_endpoints(column_name):
+            for frame_name in self._get_frames_connected_to_point(point_name):
+                if frame_name not in connected_beams and self.is_beam(frame_name):
+                    connected_beams.append(frame_name)
+        return connected_beams
+
+    def _get_frames_connected_to_point(self, point_name: str) -> List[str]:
+        connectivity = self.SapModel.PointObj.GetConnectivity(point_name)
+        object_types = connectivity[1] or []
+        object_names = connectivity[2] or []
+        return [
+            name for object_type, name in zip(object_types, object_names)
+            if object_type == 2
+        ]
 
     @staticmethod
     def _find_shared_endpoint(

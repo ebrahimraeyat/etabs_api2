@@ -38,11 +38,23 @@ class _ConnectedBeamFrameApi:
 
 
 class _ConnectedBeamPointApi:
-    def __init__(self, points):
+    def __init__(self, points, frames):
         self.points = points
+        self.frames = frames
 
     def GetCoordCartesian(self, name):
         return (*self.points[name], 0)
+
+    def GetConnectivity(self, point_name):
+        names = [
+            name for name, endpoints in self.frames.items()
+            if point_name in endpoints
+        ]
+        point_numbers = [
+            1 if self.frames[name][0] == point_name else 2
+            for name in names
+        ]
+        return len(names), [2] * len(names), names, point_numbers, 0
 
 
 class _ConnectedBeamPropFrameApi:
@@ -61,7 +73,7 @@ class _ConnectedBeamEtabs:
         self.SapModel.FrameObj = _ConnectedBeamFrameApi(
             frames, orientations, sections, connected, local_angle
         )
-        self.SapModel.PointObj = _ConnectedBeamPointApi(points)
+        self.SapModel.PointObj = _ConnectedBeamPointApi(points, frames)
         self.SapModel.PropFrame = _ConnectedBeamPropFrameApi(dimensions)
         self.unit = ('kgf', 'cm')
 
@@ -171,6 +183,86 @@ def test_connected_beam_geometry_reports_unusable_beams():
     assert [beam['name'] for beam in result['joints']['j']['faces']['+2']['beams']] == ['GOOD']
     assert {item['name'] for item in result['skipped']} == {'ZERO', 'BAD_SECTION'}
     assert etabs_mock.unit == ('kgf', 'cm')
+
+
+@pytest.mark.integration
+@open_etabs_file('akhonzadeh.EDB')
+def test_connected_beam_geometry_akhonzadeh_column_213():
+    column_name = '213'
+    original_unit = etabs.get_current_unit()
+
+    result = etabs.frame_obj.get_width_of_beams_connected_to_column_in_2_3_axis_direction(
+        column_name
+    )
+
+    assert result['column']['name'] == column_name
+    assert result['column']['t2'] > 0
+    assert result['column']['t3'] > 0
+    assert set(result['joints']) == {'i', 'j'}
+    assert etabs.get_current_unit() == original_unit
+
+    column_points = set(etabs.SapModel.FrameObj.GetPoints(column_name)[:2])
+    connected_frames = set()
+    for point_name in column_points:
+        connectivity = etabs.SapModel.PointObj.GetConnectivity(point_name)
+        connected_frames.update(
+            name for object_type, name in zip(connectivity[1], connectivity[2])
+            if object_type == 2
+        )
+    connected_beams = {
+        name for name in connected_frames
+        if etabs.frame_obj.is_beam(name)
+    }
+    returned_beams = set()
+
+    for joint in result['joints'].values():
+        assert joint['point'] in column_points
+        assert set(joint['faces']) == {'+2', '-2', '+3', '-3'}
+        for face_name, face in joint['faces'].items():
+            expected_width = (
+                result['column']['t3']
+                if face_name in ('+2', '-2')
+                else result['column']['t2']
+            )
+            assert face['column_face_width'] == pytest.approx(expected_width)
+            for beam in face['beams']:
+                returned_beams.add(beam['name'])
+                beam_points = set(
+                    etabs.SapModel.FrameObj.GetPoints(beam['name'])[:2]
+                )
+                assert joint['point'] in beam_points
+                assert 0 <= beam['local_angle'] < 360
+                assert 0 <= beam['face_deviation'] <= 45
+                assert beam['projected_width'] >= beam['t2']
+
+    skipped_beams = {beam['name'] for beam in result['skipped']}
+    assert returned_beams | skipped_beams == connected_beams
+    assert returned_beams
+
+    top_faces = result['joints']['j']['faces']
+    assert top_faces['+2']['beams'] == []
+    assert {beam['name'] for beam in top_faces['-2']['beams']} == {'446'}
+    assert {beam['name'] for beam in top_faces['+3']['beams']} == {'432', '460'}
+    assert {beam['name'] for beam in top_faces['-3']['beams']} == {'431'}
+
+    expected_beams = {
+        '-2': {'446'},
+        '+3': {'432', '460'},
+        '-3': {'431'},
+    }
+    for face_name, beam_names in expected_beams.items():
+        for beam in top_faces[face_name]['beams']:
+            assert beam['name'] in beam_names
+            assert beam['t2'] == pytest.approx(500)
+            assert beam['t3'] == pytest.approx(550)
+
+    diagonal = next(
+        beam for beam in top_faces['+3']['beams']
+        if beam['name'] == '432'
+    )
+    assert diagonal['local_angle'] == pytest.approx(121.87709)
+    assert diagonal['face_deviation'] == pytest.approx(31.87709)
+    assert diagonal['projected_width'] == pytest.approx(588.80129)
 
 
 def test_get_continuous_beam_groups_descending_x_chain():
