@@ -75,17 +75,21 @@ from etabs_api.optimization import (
 )
 
 
-# Project input supplied by the higher-level application.
-BEAM_NAMES = ("B1", "B2", "B3")
-COLUMN_NAMES = ("C1", "C2", "C3")
+# Project input supplied by the higher-level application. FrameObj.SetSection
+# expects ETABS object names, not visible labels. If labels are supplied, resolve
+# them through _frame_names_from_labels before building the config.
+BEAM_NAMES = ("81", "84", "87", "86", "57", "60", "62", "63")
+COLUMN_NAMES = ("73", "74", "75", "76", "49", "50", "51", "52")
+BEAM_LABELS = ()
+COLUMN_LABELS = ()
 REBAR_GRADES = {
     400: 600,  # fy: fu, MPa
     500: 650,
 }
-# ETABS rebar-size property names, not material names.
-BAR_SIZE_NAMES = {20: "20", 25: "25"}
+# Numeric diameters are resolved to the rebar property names available in ETABS.
+BAR_SIZE_CHOICES = (20, 25)
 FIXED_TIE_MATERIAL = "OPT_TIE_FY300"
-FIXED_TIE_SIZE = "10"
+FIXED_TIE_SIZE = 10
 FIXED_TIE_SPACING = 100.0
 FIXED_COVER = 40.0
 PMM_LIMIT = 1.05
@@ -145,6 +149,13 @@ def _section_name(properties):
 
 def apply_design(etabs: Any, design: dict[str, Any]) -> None:
     """Create each unique candidate section once, then assign it."""
+    _, _, bar_size_names = etabs.material.get_tie_main_rebar_all_sizes()
+    try:
+        tie_bar_name = bar_size_names[str(FIXED_TIE_SIZE)]
+    except KeyError as error:
+        raise RuntimeError(
+            f"ETABS model has no rebar property for diameter {FIXED_TIE_SIZE}"
+        ) from error
     existing_sections = set(etabs.prop_frame.get_name_list())
     for frame_name, properties in design.items():
         concrete_name, rebar_name = _ensure_materials(etabs, properties)
@@ -171,8 +182,8 @@ def apply_design(etabs: Any, design: dict[str, Any]) -> None:
                     FIXED_COVER,
                     properties["bars_3dir"],
                     properties["bars_2dir"],
-                    BAR_SIZE_NAMES[properties["longitudinal_bar_size"]],
-                    FIXED_TIE_SIZE,
+                    bar_size_names[str(properties["longitudinal_bar_size"])],
+                    tie_bar_name,
                     tie_space=FIXED_TIE_SPACING,
                 )
             if not created:
@@ -185,137 +196,176 @@ def apply_design(etabs: Any, design: dict[str, Any]) -> None:
             )
 
 
-etabs = EtabsModel(attach_to_instance=True, backup=True, software="ETABS")
-if not etabs.success:
-    raise RuntimeError("Could not attach to a running ETABS instance")
+def _frame_names_from_labels(etabs: Any, labels: tuple[str, ...]) -> tuple[str, ...]:
+    wanted = {str(label) for label in labels}
+    if not wanted:
+        return ()
+    names = etabs.SapModel.FrameObj.GetNameList()[1]
+    matched = []
+    found = set()
+    for name in names:
+        label, story, ret = etabs.SapModel.FrameObj.GetLabelFromName(name)
+        if ret == 0 and str(label) in wanted:
+            matched.append(str(name))
+            found.add(str(label))
+    missing = sorted(wanted - found)
+    if missing:
+        raise RuntimeError(f"Could not find ETABS frame labels: {missing}")
+    return tuple(matched)
 
-config = GroupedConcreteOptimizationConfig(
-    members=(
-        *(ConcreteMember(name, "beam", defaults={"concrete_fc": 30, "rebar_fy": 400})
-          for name in BEAM_NAMES),
-        *(ConcreteMember(
-            name,
-            "column",
-            defaults={
-                "concrete_fc": 30,
-                "rebar_fy": 400,
-                "longitudinal_bar_size": 20,
-                "bars_2dir": 3,
-                "bars_3dir": 3,
-            },
-        ) for name in COLUMN_NAMES),
-    ),
-    property_groups=(
-        # Independent width and height choices create the Cartesian product.
-        PropertyGroup(
-            "beam_dimensions",
-            BEAM_NAMES,
-            {
-                "width": (300, 350, 400, 450, 500),
-                "height": (450, 500, 550, 600),
-            },
+
+def _configured_frame_names(
+    etabs: Any,
+    names: tuple[str, ...],
+    labels: tuple[str, ...],
+) -> tuple[str, ...]:
+    if names:
+        return tuple(str(name) for name in names)
+    return _frame_names_from_labels(etabs, labels)
+
+
+def build_config(
+    beam_names: tuple[str, ...],
+    column_names: tuple[str, ...],
+) -> GroupedConcreteOptimizationConfig:
+    return GroupedConcreteOptimizationConfig(
+        members=(
+            *(ConcreteMember(name, "beam", defaults={"concrete_fc": 30, "rebar_fy": 400})
+              for name in beam_names),
+            *(ConcreteMember(
+                name,
+                "column",
+                defaults={
+                    "concrete_fc": 30,
+                    "rebar_fy": 400,
+                    "longitudinal_bar_size": 20,
+                    "bars_2dir": 3,
+                    "bars_3dir": 3,
+                },
+            ) for name in column_names),
         ),
-        PropertyGroup("beam_concrete", BEAM_NAMES, {"concrete_fc": (30, 40)}),
-        # Only the listed width-height pairs are permitted for columns.
-        PropertyGroup(
-            "column_dimensions",
-            COLUMN_NAMES,
-            {
-                "width": (450, 500, 550, 600),
-                "height": (450, 500, 550, 600),
-            },
-            allowed_combination_parameters=("width", "height"),
-            allowed_combinations=(
-                (450, 450),
-                (500, 500),
-                (550, 550),
-                (600, 600),
+        property_groups=(
+            # Independent width and height choices create the Cartesian product.
+            PropertyGroup(
+                "beam_dimensions",
+                beam_names,
+                {
+                    "width": (300, 350, 400, 450, 500),
+                    "height": (450, 500, 550, 600),
+                },
+            ),
+            PropertyGroup("beam_concrete", beam_names, {"concrete_fc": (30, 40)}),
+            # Only the listed width-height pairs are permitted for columns.
+            PropertyGroup(
+                "column_dimensions",
+                column_names,
+                {
+                    "width": (450, 500, 550, 600),
+                    "height": (450, 500, 550, 600),
+                },
+                allowed_combination_parameters=("width", "height"),
+                allowed_combinations=(
+                    (450, 450),
+                    (500, 500),
+                    (550, 550),
+                    (600, 600),
+                ),
+            ),
+            PropertyGroup("column_concrete", column_names, {"concrete_fc": (30, 40)}),
+            PropertyGroup("column_rebar_fy", column_names, {"rebar_fy": (400, 500)}),
+            PropertyGroup(
+                "column_reinforcement",
+                column_names,
+                {
+                    "longitudinal_bar_size": BAR_SIZE_CHOICES,
+                    "bars_2dir": (3, 4, 5),
+                    "bars_3dir": (3, 4, 5),
+                },
+                allowed_combination_parameters=(
+                    "longitudinal_bar_size",
+                    "bars_2dir",
+                    "bars_3dir",
+                ),
+                allowed_combinations=(
+                    (20, 3, 3),
+                    (20, 4, 4),
+                    (25, 4, 4),
+                    (25, 5, 5),
+                ),
             ),
         ),
-        PropertyGroup("column_concrete", COLUMN_NAMES, {"concrete_fc": (30, 40)}),
-        PropertyGroup("column_rebar_fy", COLUMN_NAMES, {"rebar_fy": (400, 500)}),
-        PropertyGroup(
-            "column_reinforcement",
-            COLUMN_NAMES,
-            {
-                "longitudinal_bar_size": (20, 25),
-                "bars_2dir": (3, 4, 5),
-                "bars_3dir": (3, 4, 5),
-            },
-            allowed_combination_parameters=(
-                "longitudinal_bar_size",
-                "bars_2dir",
-                "bars_3dir",
-            ),
-            allowed_combinations=(
-                (20, 3, 3),
-                (20, 4, 4),
-                (25, 4, 4),
-                (25, 5, 5),
-            ),
-        ),
-    ),
-)
-
-cancel_requested = False
-
-
-def report_progress(record) -> None:
-    snapshot = record.as_dict()
-    print(
-        f"evaluation={len(progress) + 1}, "
-        f"score={snapshot['score']:.3f}, "
-        f"feasible={snapshot['feasible']}"
     )
-    progress.append(snapshot)
 
+def main() -> None:
+    cancel_requested = False
 
-progress = []
-evaluator = ETABSConcreteEvaluator(
-    etabs,
-    apply_design,
-    quantity_collector=ETABSMaterialCostCollector(MATERIAL_COSTS),
-    controls=(
-        ControlSpec("design_results", design_results_control, policy="hard"),
-        ControlSpec(
-            "column_pmm",
-            make_column_pmm_control(PMM_LIMIT),
-            policy="hard",
+    etabs = EtabsModel(attach_to_instance=True, backup=True, software="ETABS")
+    if not etabs.success:
+        raise RuntimeError("Could not attach to a running ETABS instance")
+
+    beam_names = _configured_frame_names(etabs, BEAM_NAMES, BEAM_LABELS)
+    column_names = _configured_frame_names(etabs, COLUMN_NAMES, COLUMN_LABELS)
+    config = build_config(beam_names, column_names)
+
+    def report_progress(record) -> None:
+        snapshot = record.as_dict()
+        print(
+            f"evaluation={len(progress) + 1}, "
+            f"score={snapshot['score']:.3f}, "
+            f"feasible={snapshot['feasible']}"
+        )
+        progress.append(snapshot)
+
+    progress = []
+    evaluator = ETABSConcreteEvaluator(
+        etabs,
+        apply_design,
+        quantity_collector=ETABSMaterialCostCollector(MATERIAL_COSTS),
+        controls=(
+            ControlSpec("design_results", design_results_control, policy="hard"),
+            ControlSpec(
+                "column_pmm",
+                make_column_pmm_control(PMM_LIMIT),
+                policy="hard",
+            ),
+            ControlSpec("drift", make_drift_control(), policy="hard"),
+            ControlSpec("joint_shear", make_joint_shear_control(), policy="hard"),
         ),
-        ControlSpec("drift", make_drift_control(), policy="hard"),
-        ControlSpec("joint_shear", make_joint_shear_control(), policy="hard"),
-    ),
-    cancel_requested=lambda: cancel_requested,
-)
+        cancel_requested=lambda: cancel_requested,
+    )
 
-# Start with a small smoke run. Increase population_size and max_iterations only
-# after validating section assignments, quantities, and controls on the model.
-result = run_concrete_optimization(
-    config,
-    evaluator,
-    algorithm="SOS",
-    settings=OptimizationSettings(
-        population_size=4,
-        max_iterations=2,
-        seed=42,
-    ),
-    evaluation_callback=report_progress,
-)
+    # Start with a small smoke run. Increase population_size and max_iterations only
+    # after validating section assignments, quantities, and controls on the model.
+    result = run_concrete_optimization(
+        config,
+        evaluator,
+        algorithm="SOS",
+        settings=OptimizationSettings(
+            population_size=4,
+            max_iterations=2,
+            seed=42,
+        ),
+        evaluation_callback=report_progress,
+    )
 
-print("Best design:", result.best_design)
-print("Best evaluation:", result.best_record.as_dict())
+    print("Best design:", result.best_design)
+    print("Best evaluation:", result.best_record.as_dict())
 
-# The model is left at the last evaluated candidate. Reapply and verify the best
-# design before saving it under a new filename.
-best_evaluation = evaluator(result.best_design)
-if any(not control.result.passed for control in best_evaluation.controls.values()):
-    raise RuntimeError("The best design failed verification before saving")
+    # The model is left at the last evaluated candidate. Reapply and verify the best
+    # design before saving it under a new filename.
+    best_evaluation = evaluator(result.best_design)
+    if any(not control.result.passed for control in best_evaluation.controls.values()):
+        raise RuntimeError("The best design failed verification before saving")
 
-_, output_path = etabs.save_in_folder_and_add_name(
-    folder_name="optimization_results",
-    name="best_concrete_design",
-)
-print("Saved optimized model:", output_path)
+    _, output_path = etabs.save_in_folder_and_add_name(
+        folder_name="optimization_results",
+        name="best_concrete_design",
+    )
+    print("Saved optimized model:", output_path)
+
+
+if __name__ == "__main__":
+    main()
 ```
 
 ### Material cost basis
