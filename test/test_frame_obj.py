@@ -12,6 +12,167 @@ sys.path.insert(0, str(etabs_api_path))
 from shayesteh import etabs, open_etabs_file, version
 
 
+class _ConnectedBeamFrameApi:
+    def __init__(self, frames, orientations, sections, connected, local_angle=0.0):
+        self.frames = frames
+        self.orientations = orientations
+        self.sections = sections
+        self.connected = connected
+        self.local_angle = local_angle
+
+    def GetPoints(self, name):
+        return (*self.frames[name], 0)
+
+    def GetDesignOrientation(self, name):
+        return self.orientations[name], 0
+
+    def GetSection(self, name):
+        return self.sections[name], 0
+
+    def GetConnectedFrames(self, name):
+        names = self.connected[name]
+        return len(names), names, 0
+
+    def GetLocalAxes(self, name):
+        return self.local_angle, 0
+
+
+class _ConnectedBeamPointApi:
+    def __init__(self, points):
+        self.points = points
+
+    def GetCoordCartesian(self, name):
+        return (*self.points[name], 0)
+
+
+class _ConnectedBeamPropFrameApi:
+    def __init__(self, dimensions):
+        self.dimensions = dimensions
+
+    def GetRectangle(self, name):
+        t3, t2 = self.dimensions[name]
+        return 0, 'CONC', t3, t2, 0
+
+
+class _ConnectedBeamEtabs:
+    def __init__(self, frames, points, orientations, sections, dimensions,
+                 connected, local_angle=0.0):
+        self.SapModel = type('SapModel', (), {})()
+        self.SapModel.FrameObj = _ConnectedBeamFrameApi(
+            frames, orientations, sections, connected, local_angle
+        )
+        self.SapModel.PointObj = _ConnectedBeamPointApi(points)
+        self.SapModel.PropFrame = _ConnectedBeamPropFrameApi(dimensions)
+        self.unit = ('kgf', 'cm')
+
+    def get_current_unit(self):
+        return self.unit
+
+    def set_current_unit(self, force, length):
+        self.unit = force, length
+
+
+def _point_at_angle(angle, radius=1000.0, z=3000.0):
+    angle_rad = math.radians(angle)
+    return radius * math.cos(angle_rad), radius * math.sin(angle_rad), z
+
+
+@pytest.mark.unit
+def test_connected_beam_geometry_supports_six_beams_and_empty_faces():
+    from etabs_api.frame_obj import FrameObj
+
+    frames = {'C1': ('CI', 'CJ')}
+    points = {'CI': (0.0, 0.0, 0.0), 'CJ': (0.0, 0.0, 3000.0)}
+    beam_angles = {
+        'B1': 30.0,
+        'B2': 50.0,
+        'B3': 120.0,
+        'B4': 210.0,
+        'B5': 300.0,
+        'B6': 340.0,
+    }
+    for index, (beam, angle) in enumerate(beam_angles.items(), start=1):
+        far_point = f'P{index}'
+        points[far_point] = _point_at_angle(angle)
+        frames[beam] = (far_point, 'CJ') if beam == 'B2' else ('CJ', far_point)
+
+    orientations = {'C1': 1, **{beam: 2 for beam in beam_angles}}
+    sections = {'C1': 'COL', **{beam: 'BEAM' for beam in beam_angles}}
+    dimensions = {'COL': (600.0, 400.0), 'BEAM': (500.0, 300.0)}
+    connected = {'C1': [*beam_angles]}
+    etabs_mock = _ConnectedBeamEtabs(
+        frames, points, orientations, sections, dimensions, connected,
+        local_angle=30.0,
+    )
+
+    result = FrameObj(etabs_mock).get_width_of_beams_connected_to_column_in_2_3_axis_direction('C1')
+
+    top_faces = result['joints']['j']['faces']
+    assert [beam['name'] for beam in top_faces['+2']['beams']] == ['B1', 'B2']
+    assert [beam['name'] for beam in top_faces['+3']['beams']] == ['B3']
+    assert [beam['name'] for beam in top_faces['-2']['beams']] == ['B4']
+    assert [beam['name'] for beam in top_faces['-3']['beams']] == ['B5', 'B6']
+    assert all(not face['beams'] for face in result['joints']['i']['faces'].values())
+    assert top_faces['+2']['column_face_width'] == 600.0
+    assert top_faces['+3']['column_face_width'] == 400.0
+    assert top_faces['+2']['beams'][1]['beam_end'] == 'j'
+    assert top_faces['+2']['beams'][1]['local_angle'] == pytest.approx(20.0)
+    assert top_faces['+2']['beams'][1]['projected_width'] == pytest.approx(
+        300.0 / math.cos(math.radians(20.0))
+    )
+    assert result['skipped'] == []
+    assert etabs_mock.unit == ('kgf', 'cm')
+
+
+@pytest.mark.unit
+def test_connected_beam_geometry_reports_unusable_beams():
+    from etabs_api.frame_obj import FrameObj
+
+    frames = {
+        'C1': ('CI', 'CJ'),
+        'GOOD': ('CJ', 'PG'),
+        'ZERO': ('CJ', 'PZ'),
+        'BAD_SECTION': ('CJ', 'PB'),
+        'OTHER_COLUMN': ('CJ', 'PC'),
+    }
+    points = {
+        'CI': (0.0, 0.0, 0.0),
+        'CJ': (0.0, 0.0, 3000.0),
+        'PG': (1000.0, 0.0, 3000.0),
+        'PZ': (0.0, 0.0, 3000.0),
+        'PB': (0.0, 1000.0, 3000.0),
+        'PC': (0.0, 0.0, 6000.0),
+    }
+    orientations = {
+        'C1': 1,
+        'GOOD': 2,
+        'ZERO': 2,
+        'BAD_SECTION': 2,
+        'OTHER_COLUMN': 1,
+    }
+    sections = {
+        'C1': 'COL',
+        'GOOD': 'BEAM',
+        'ZERO': 'BEAM',
+        'BAD_SECTION': 'NOT_RECTANGULAR',
+        'OTHER_COLUMN': 'COL',
+    }
+    dimensions = {
+        'COL': (600.0, 400.0),
+        'BEAM': (500.0, 300.0),
+    }
+    connected = {'C1': ['GOOD', 'ZERO', 'BAD_SECTION', 'OTHER_COLUMN']}
+    etabs_mock = _ConnectedBeamEtabs(
+        frames, points, orientations, sections, dimensions, connected
+    )
+
+    result = FrameObj(etabs_mock).get_width_of_beams_connected_to_column_in_2_3_axis_direction('C1')
+
+    assert [beam['name'] for beam in result['joints']['j']['faces']['+2']['beams']] == ['GOOD']
+    assert {item['name'] for item in result['skipped']} == {'ZERO', 'BAD_SECTION'}
+    assert etabs_mock.unit == ('kgf', 'cm')
+
+
 def test_get_continuous_beam_groups_descending_x_chain():
     """Regression: continuity grouping should not assume increasing X.
 

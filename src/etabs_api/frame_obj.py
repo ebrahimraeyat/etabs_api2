@@ -321,6 +321,197 @@ class FrameObj:
             ret[lable] = names
         return ret
 
+    def get_width_of_beams_connected_to_column_in_2_3_axis_direction(self, column_name: str) -> dict:
+        """Return beam geometry at both ends of a rectangular concrete column.
+
+        Angles are measured in the column plan coordinate system in the range
+        0..360 degrees: 0=+2, 90=+3, 180=-2, and 270=-3. Each face always
+        contains a ``beams`` list and may contain any number of beams.
+
+        Section dimensions and projected widths are returned in mm.
+        """
+        if self.etabs is None:
+            raise RuntimeError('An attached ETABS model is required.')
+        if not self.is_column(column_name):
+            raise ValueError(f"Frame '{column_name}' is not a column.")
+
+        current_force, current_length = self.etabs.get_current_unit()
+        self.etabs.set_current_unit('N', 'mm')
+        try:
+            return self._get_column_connected_beam_geometry(column_name)
+        finally:
+            self.etabs.set_current_unit(current_force, current_length)
+
+    def _get_column_connected_beam_geometry(self, column_name: str) -> dict:
+        column_section = self._get_rectangular_section_dimensions(column_name)
+        column_points = self._get_frame_endpoints(column_name)
+        local_axis_angle = float(self.SapModel.FrameObj.GetLocalAxes(column_name)[0])
+        joints = self._initialize_column_joints(column_points, column_section)
+        skipped = []
+
+        for beam_name in self._get_connected_beams(column_name):
+            try:
+                record, column_end, face = self._build_connected_beam_record(
+                    beam_name,
+                    column_points,
+                    local_axis_angle,
+                )
+            except (ValueError, TypeError) as exc:
+                skipped.append({'name': beam_name, 'reason': str(exc)})
+                continue
+            joints[column_end]['faces'][face]['beams'].append(record)
+
+        return {
+            'column': {
+                'name': column_name,
+                **column_section,
+                'local_axis_angle': local_axis_angle,
+            },
+            'joints': joints,
+            'skipped': skipped,
+        }
+
+    def _get_rectangular_section_dimensions(self, frame_name: str) -> dict:
+        section_name = self.SapModel.FrameObj.GetSection(frame_name)[0]
+        if not section_name or section_name == 'None':
+            raise ValueError(f"Frame '{frame_name}' has no assigned section.")
+        try:
+            section = self.SapModel.PropFrame.GetRectangle(section_name)
+            t3 = float(section[2])
+            t2 = float(section[3])
+        except Exception as exc:
+            raise ValueError(
+                f"Section '{section_name}' of frame '{frame_name}' is not rectangular."
+            ) from exc
+        if t2 <= 0 or t3 <= 0:
+            raise ValueError(
+                f"Section '{section_name}' of frame '{frame_name}' is not rectangular."
+            )
+        return {'section': section_name, 't2': t2, 't3': t3}
+
+    def _get_frame_endpoints(self, frame_name: str) -> Tuple[str, str]:
+        point_i, point_j = self.SapModel.FrameObj.GetPoints(frame_name)[:2]
+        return point_i, point_j
+
+    def _get_point_xyz(self, point_name: str) -> Tuple[float, float, float]:
+        x, y, z = self.SapModel.PointObj.GetCoordCartesian(point_name)[:3]
+        return float(x), float(y), float(z)
+
+    def _get_connected_beams(self, column_name: str) -> List[str]:
+        connected_frames = self.SapModel.FrameObj.GetConnectedFrames(column_name)[1] or []
+        return [name for name in connected_frames if self.is_beam(name)]
+
+    @staticmethod
+    def _find_shared_endpoint(
+        column_points: Tuple[str, str],
+        beam_points: Tuple[str, str],
+    ) -> Tuple[str, str, str, str]:
+        for column_index, column_point in enumerate(column_points):
+            for beam_index, beam_point in enumerate(beam_points):
+                if column_point == beam_point:
+                    return (
+                        column_point,
+                        'i' if column_index == 0 else 'j',
+                        'i' if beam_index == 0 else 'j',
+                        beam_points[1 - beam_index],
+                    )
+        raise ValueError('Beam does not share an endpoint with the column.')
+
+    @staticmethod
+    def _angle_from_joint(
+        joint_xyz: Tuple[float, float, float],
+        far_xyz: Tuple[float, float, float],
+    ) -> float:
+        dx = far_xyz[0] - joint_xyz[0]
+        dy = far_xyz[1] - joint_xyz[1]
+        if math.isclose(math.hypot(dx, dy), 0.0, abs_tol=1e-9):
+            raise ValueError('Beam has a degenerate plan direction.')
+        return math.degrees(math.atan2(dy, dx)) % 360
+
+    @staticmethod
+    def _global_to_column_local_angle(
+        global_angle: float,
+        column_local_axis_angle: float,
+    ) -> float:
+        return (global_angle - column_local_axis_angle) % 360
+
+    @staticmethod
+    def _nearest_column_face(local_angle: float) -> Tuple[str, float]:
+        faces = (('+2', 0.0), ('+3', 90.0), ('-2', 180.0), ('-3', 270.0))
+
+        def angular_distance(face_angle: float) -> float:
+            return abs((local_angle - face_angle + 180) % 360 - 180)
+
+        face, face_angle = min(faces, key=lambda item: angular_distance(item[1]))
+        return face, angular_distance(face_angle)
+
+    @staticmethod
+    def _column_face_width(face: str, column_t2: float, column_t3: float) -> float:
+        return column_t3 if face in ('+2', '-2') else column_t2
+
+    @staticmethod
+    def _project_beam_width(beam_t2: float, face_deviation: float) -> float:
+        cosine = math.cos(math.radians(face_deviation))
+        if cosine <= 0:
+            raise ValueError('Beam angle cannot be projected onto the column face.')
+        return beam_t2 / cosine
+
+    def _initialize_column_joints(
+        self,
+        column_points: Tuple[str, str],
+        column_section: dict,
+    ) -> dict:
+        joints = {}
+        for column_end, point_name in zip(('i', 'j'), column_points):
+            faces = {}
+            for face in ('+2', '-2', '+3', '-3'):
+                faces[face] = {
+                    'column_face_width': self._column_face_width(
+                        face,
+                        column_section['t2'],
+                        column_section['t3'],
+                    ),
+                    'beams': [],
+                }
+            joints[column_end] = {'point': point_name, 'faces': faces}
+        return joints
+
+    def _build_connected_beam_record(
+        self,
+        beam_name: str,
+        column_points: Tuple[str, str],
+        column_local_axis_angle: float,
+    ) -> Tuple[dict, str, str]:
+        beam_points = self._get_frame_endpoints(beam_name)
+        joint_point, column_end, beam_end, far_point = self._find_shared_endpoint(
+            column_points,
+            beam_points,
+        )
+        global_angle = self._angle_from_joint(
+            self._get_point_xyz(joint_point),
+            self._get_point_xyz(far_point),
+        )
+        local_angle = self._global_to_column_local_angle(
+            global_angle,
+            column_local_axis_angle,
+        )
+        face, face_deviation = self._nearest_column_face(local_angle)
+        beam_section = self._get_rectangular_section_dimensions(beam_name)
+        record = {
+            'name': beam_name,
+            **beam_section,
+            'beam_end': beam_end,
+            'global_angle': global_angle,
+            'local_angle': local_angle,
+            'face_deviation': face_deviation,
+            'projected_width': self._project_beam_width(
+                beam_section['t2'],
+                face_deviation,
+            ),
+        }
+        return record, column_end, face
+
+
     def group_stacked_columns_by_points(self,
         points_df: Union[pd.DataFrame, None]=None,
         columns_df: Union[pd.DataFrame, None]=None,
