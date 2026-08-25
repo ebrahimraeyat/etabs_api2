@@ -2,6 +2,8 @@ import numpy as np
 import pytest
 
 from etabs_api.optimization import (
+    ConditionalParameter,
+    ConditionalParameterError,
     ConcreteMember,
     ConcreteMemberGroup,
     ConcreteOptimizationConfig,
@@ -201,4 +203,50 @@ def test_property_group_requires_parameters_with_allowed_combinations():
             ("B1",),
             {"width": (300, 350), "height": (500, 550)},
             allowed_combinations=((300, 500),),
+        )
+
+
+@pytest.mark.unit
+def test_grouped_space_repairs_cross_group_conditional_parameters_before_decode():
+    def fit_beam_to_column(space, candidate):
+        design = space.decode_repaired(candidate)
+        if design["B1"]["width"] > design["C1"]["width"]:
+            candidate[space.group_index_for("B1", "width")] = 0
+        return candidate
+
+    config = GroupedConcreteOptimizationConfig(
+        members=(ConcreteMember("B1", "beam"), ConcreteMember("C1", "column")),
+        property_groups=(
+            PropertyGroup("beam_width", ("B1",), {"width": (300, 500)}),
+            PropertyGroup("column_width", ("C1",), {"width": (400, 450)}),
+        ),
+        conditional_parameters=(ConditionalParameter("fit", fit_beam_to_column),),
+    )
+
+    space = config.design_space()
+
+    assert np.array_equal(space.repair([1, 0]), [0, 0])
+    assert space.decode([1, 0])["B1"]["width"] == 300
+
+
+@pytest.mark.unit
+def test_grouped_space_rejects_duplicate_and_invalid_conditional_repairs():
+    members = (ConcreteMember("B1", "beam"),)
+    groups = (PropertyGroup("beam_width", ("B1",), {"width": (300, 400)}),)
+    condition = ConditionalParameter("fit", lambda space, candidate: candidate)
+
+    with pytest.raises(ValueError, match="names must be unique"):
+        GroupedConcreteOptimizationConfig(
+            members=members,
+            property_groups=groups,
+            conditional_parameters=(condition, condition),
+        )
+
+    with pytest.raises(ConditionalParameterError, match="discrete indexes"):
+        GroupedConcreteOptimizationConfig(
+            members=members,
+            property_groups=groups,
+            conditional_parameters=(
+                ConditionalParameter("invalid", lambda space, candidate: [0.5]),
+            ),
         )

@@ -2,9 +2,12 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from itertools import product
-from typing import Any, Mapping, Sequence, Union
+from typing import Any, Callable, Mapping, Optional, Sequence, Union
 
 import numpy as np
+
+
+CandidateValues = Union[Sequence[float], np.ndarray]
 
 
 @dataclass(frozen=True)
@@ -38,13 +41,13 @@ class DesignSpace:
     def upper_bound(self) -> np.ndarray:
         return np.array([len(variable.choices) - 1 for variable in self.variables], dtype=float)
 
-    def repair(self, candidate: Sequence[float]) -> np.ndarray:
+    def repair(self, candidate: CandidateValues) -> np.ndarray:
         values = np.asarray(candidate, dtype=float)
         if values.shape != (len(self.variables),):
             raise ValueError("Candidate size does not match the design space")
         return np.clip(np.rint(values), self.lower_bound, self.upper_bound)
 
-    def decode(self, candidate: Sequence[float]) -> dict[str, Any]:
+    def decode(self, candidate: CandidateValues) -> dict[str, Any]:
         repaired = self.repair(candidate).astype(int)
         return {
             variable.name: variable.choices[index]
@@ -64,6 +67,25 @@ COLUMN_ONLY_PROPERTIES = frozenset({
     "bars_3dir",
 })
 CONCRETE_PROPERTIES = COMMON_CONCRETE_PROPERTIES | COLUMN_ONLY_PROPERTIES
+
+
+class ConditionalParameterError(ValueError):
+    """Raised when a conditional design repair cannot produce a valid candidate."""
+
+
+ConditionalRepair = Callable[["GroupedDesignSpace", np.ndarray], CandidateValues]
+
+
+@dataclass(frozen=True)
+class ConditionalParameter:
+    name: str
+    repair: ConditionalRepair
+
+    def __post_init__(self) -> None:
+        if not self.name:
+            raise ValueError("Conditional parameter name cannot be empty")
+        if not callable(self.repair):
+            raise TypeError("Conditional parameter repair must be callable")
 
 
 def _validate_property_name(property_name: str) -> None:
@@ -180,6 +202,7 @@ class PropertyGroup:
 class GroupedDesignSpace:
     members: tuple[ConcreteMember, ...]
     groups: tuple[PropertyGroup, ...]
+    conditional_parameters: tuple[ConditionalParameter, ...] = ()
 
     def __post_init__(self) -> None:
         member_names = [member.name for member in self.members]
@@ -192,6 +215,9 @@ class GroupedDesignSpace:
             raise ValueError("Grouped design space must contain property groups")
         if len(group_names) != len(set(group_names)):
             raise ValueError("Property group names must be unique")
+        conditional_names = [parameter.name for parameter in self.conditional_parameters]
+        if len(conditional_names) != len(set(conditional_names)):
+            raise ValueError("Conditional parameter names must be unique")
 
         members_by_name = {member.name: member for member in self.members}
         owners = {}
@@ -225,14 +251,16 @@ class GroupedDesignSpace:
     def upper_bound(self) -> np.ndarray:
         return np.array([len(group.choices) - 1 for group in self.groups], dtype=float)
 
-    def repair(self, candidate: Sequence[float]) -> np.ndarray:
-        values = np.asarray(candidate, dtype=float)
-        if values.shape != (len(self.groups),):
-            raise ValueError("Candidate size does not match the grouped design space")
-        return np.clip(np.rint(values), self.lower_bound, self.upper_bound)
+    def group_index_for(self, member_name: str, property_name: str) -> Optional[int]:
+        for index, group in enumerate(self.groups):
+            if member_name in group.members and property_name in group.properties:
+                return index
+        return None
 
-    def decode(self, candidate: Sequence[float]) -> dict[str, dict[str, Any]]:
-        repaired = self.repair(candidate).astype(int)
+    def decode_repaired(self, candidate: CandidateValues) -> dict[str, dict[str, Any]]:
+        indexes = np.asarray(candidate, dtype=int)
+        if indexes.shape != (len(self.groups),):
+            raise ValueError("Candidate size does not match the grouped design space")
         design = {
             member.name: {
                 "member_type": member.member_type,
@@ -240,12 +268,63 @@ class GroupedDesignSpace:
             }
             for member in self.members
         }
-        for group, choice_index in zip(self.groups, repaired):
-            choice = group.choices[choice_index]
+        for group, choice_index in zip(self.groups, indexes):
+            choice = group.choices[int(choice_index)]
             assignments = tuple(zip(group.properties, choice))
             for member_name in group.members:
                 design[member_name].update(assignments)
         return design
+
+    def repair(self, candidate: CandidateValues) -> np.ndarray:
+        values = np.asarray(candidate, dtype=float)
+        if values.shape != (len(self.groups),):
+            raise ValueError("Candidate size does not match the grouped design space")
+        repaired = np.clip(np.rint(values), self.lower_bound, self.upper_bound)
+        if not self.conditional_parameters:
+            return repaired
+
+        seen = set()
+        max_passes = max(10, len(self.conditional_parameters) * len(self.groups) * 2)
+        for _ in range(max_passes):
+            key = tuple(int(value) for value in repaired)
+            if key in seen:
+                raise ConditionalParameterError("Conditional parameter repairs did not converge")
+            seen.add(key)
+            previous = repaired.copy()
+            for parameter in self.conditional_parameters:
+                try:
+                    result = np.asarray(parameter.repair(self, repaired.copy()), dtype=float)
+                except ConditionalParameterError:
+                    raise
+                except Exception as error:
+                    raise ConditionalParameterError(
+                        f"Conditional parameter {parameter.name!r} failed"
+                    ) from error
+                if result.shape != repaired.shape:
+                    raise ConditionalParameterError(
+                        f"Conditional parameter {parameter.name!r} must preserve candidate shape"
+                    )
+                if not np.all(np.isfinite(result)):
+                    raise ConditionalParameterError(
+                        f"Conditional parameter {parameter.name!r} returned non-finite values"
+                    )
+                rounded = np.rint(result)
+                if not np.array_equal(result, rounded):
+                    raise ConditionalParameterError(
+                        f"Conditional parameter {parameter.name!r} must return discrete indexes"
+                    )
+                if np.any(rounded < self.lower_bound) or np.any(rounded > self.upper_bound):
+                    raise ConditionalParameterError(
+                        f"Conditional parameter {parameter.name!r} returned indexes outside bounds"
+                    )
+                repaired = rounded
+            if np.array_equal(repaired, previous):
+                return repaired
+        raise ConditionalParameterError("Conditional parameter repairs exceeded the pass limit")
+
+    def decode(self, candidate: CandidateValues) -> dict[str, dict[str, Any]]:
+        repaired = self.repair(candidate).astype(int)
+        return self.decode_repaired(repaired)
 
 
 @dataclass(frozen=True)
@@ -327,19 +406,30 @@ class ConcreteOptimizationConfig:
 @dataclass(frozen=True)
 class GroupedConcreteOptimizationConfig:
     members: tuple[ConcreteMember, ...]
-    property_groups: tuple[ConcretePropertyGroup, ...]
+    property_groups: tuple[PropertyGroup, ...]
     controls: ControlLimits = field(default_factory=ControlLimits)
     objective_weights: ObjectiveWeights = field(default_factory=ObjectiveWeights)
     penalty_multiplier: float = 1000.0
     metadata: Mapping[str, Any] = field(default_factory=dict)
+    conditional_parameters: tuple[ConditionalParameter, ...] = ()
 
     def __post_init__(self) -> None:
         if self.penalty_multiplier <= 0:
             raise ValueError("penalty_multiplier must be positive")
-        GroupedDesignSpace(self.members, self.property_groups)
+        design_space = GroupedDesignSpace(
+            self.members,
+            self.property_groups,
+            self.conditional_parameters,
+        )
+        if self.conditional_parameters:
+            design_space.repair(design_space.lower_bound)
 
     def design_space(self) -> GroupedDesignSpace:
-        return GroupedDesignSpace(self.members, self.property_groups)
+        return GroupedDesignSpace(
+            self.members,
+            self.property_groups,
+            self.conditional_parameters,
+        )
 
 
 ConcreteOptimizationConfiguration = Union[

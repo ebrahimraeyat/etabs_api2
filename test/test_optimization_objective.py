@@ -1,6 +1,7 @@
 import pytest
 
 from etabs_api.optimization import (
+    ConditionalParameter,
     ConcreteEvaluation,
     ConcreteMember,
     ConcreteMemberGroup,
@@ -230,3 +231,32 @@ def test_concrete_optimization_supports_grouped_member_properties():
         "height": 500,
     }
     assert result.best_design["B2"] == result.best_design["B1"]
+
+
+@pytest.mark.unit
+def test_concrete_optimization_repairs_conditions_before_evaluation_and_caching():
+    def keep_narrow_beam(space, candidate):
+        candidate[space.group_index_for("B1", "width")] = 0
+        return candidate
+
+    config = GroupedConcreteOptimizationConfig(
+        members=(ConcreteMember("B1", "beam", defaults={"height": 500}),),
+        property_groups=(
+            PropertyGroup("beam_width", ("B1",), {"width": (300, 400, 500)}),
+        ),
+        conditional_parameters=(ConditionalParameter("narrow", keep_narrow_beam),),
+    )
+    evaluated_widths = []
+
+    def evaluator(design):
+        evaluated_widths.append(design["B1"]["width"])
+        return ConcreteEvaluation(rebar_quantity=design["B1"]["width"])
+
+    result = run_concrete_optimization(
+        config,
+        evaluator,
+        settings=OptimizationSettings(population_size=5, max_iterations=2, seed=4),
+    )
+
+    assert evaluated_widths == [300]
+    assert result.optimization.evaluations == 1

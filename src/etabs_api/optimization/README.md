@@ -69,6 +69,7 @@ from etabs_api.optimization import (
     PropertyGroup,
     design_results_control,
     make_column_pmm_control,
+    make_beam_within_column_constraint,
     make_drift_control,
     make_joint_shear_control,
     run_concrete_optimization,
@@ -93,6 +94,7 @@ FIXED_TIE_SIZE = 10
 FIXED_TIE_SPACING = 100.0
 FIXED_COVER = 40.0
 PMM_LIMIT = 1.05
+CHECK_BEAM_WITHIN_COLUMN = True
 
 # Prices use one project-defined currency. Concrete is priced per m3 and
 # reinforcement per kg. All bar sizes currently have the same price, while
@@ -225,9 +227,15 @@ def _configured_frame_names(
 
 
 def build_config(
+    etabs: Any,
     beam_names: tuple[str, ...],
     column_names: tuple[str, ...],
 ) -> GroupedConcreteOptimizationConfig:
+    conditional_parameters = (
+        (make_beam_within_column_constraint(etabs, beam_names),)
+        if CHECK_BEAM_WITHIN_COLUMN
+        else ()
+    )
     return GroupedConcreteOptimizationConfig(
         members=(
             *(ConcreteMember(name, "beam", defaults={"concrete_fc": 30, "rebar_fy": 400})
@@ -294,6 +302,7 @@ def build_config(
                 ),
             ),
         ),
+        conditional_parameters=conditional_parameters,
     )
 
 def main() -> None:
@@ -305,7 +314,7 @@ def main() -> None:
 
     beam_names = _configured_frame_names(etabs, BEAM_NAMES, BEAM_LABELS)
     column_names = _configured_frame_names(etabs, COLUMN_NAMES, COLUMN_LABELS)
-    config = build_config(beam_names, column_names)
+    config = build_config(etabs, beam_names, column_names)
 
     def report_progress(record) -> None:
         snapshot = record.as_dict()
@@ -444,6 +453,37 @@ result = run_concrete_optimization(
 DGBM can reduce expensive ETABS evaluations, but only real ETABS callback
 results establish feasibility. Screening remains disabled until at least one
 feasible sample has been observed.
+
+## Conditional Parameters
+
+Use `PropertyGroup.allowed_combinations` when properties in one group must use
+a prescribed catalog, such as permitted column width-height pairs. Use a
+`ConditionalParameter` when a choice depends on another group or member. These
+rules repair discrete candidates before optimizer caching, ETABS assignment,
+analysis, or design. Post-analysis engineering checks remain `ControlSpec`
+callbacks.
+
+`make_beam_within_column_constraint(etabs, beam_names)` prepares the optional
+beam-column geometry rule used in the example. It discovers every physical
+column connected to the configured beams and uses the column local-axis
+rotation reported by
+`FrameObj.get_width_of_beams_connected_to_column_in_2_3_axis_direction`.
+For a beam meeting a column face at deviation `theta`, it enforces:
+
+```text
+beam width / cos(theta) <= column face width
+```
+
+Local `+2/-2` faces use the column section height (`t3`); local `+3/-3`
+faces use its width (`t2`). Candidate dimensions are used for columns included
+in the optimization configuration, while other connected columns retain their
+current ETABS dimensions. Invalid candidates are repaired deterministically by
+the smallest catalog-index change, without increasing beam width or reducing
+column dimensions. Unusable rectangular-section geometry and catalogs with no
+feasible combination fail while the configuration is built.
+
+Leave `CHECK_BEAM_WITHIN_COLUMN = False` to disable the rule and all related
+topology inspection. Beam endpoints without a connected column are accepted.
 
 ## Adding Project Controls
 

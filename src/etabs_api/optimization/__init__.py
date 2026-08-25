@@ -1,4 +1,6 @@
 from .concrete import (
+	ConditionalParameter,
+	ConditionalParameterError,
 	ConcreteMember,
 	ConcreteMemberGroup,
 	ConcreteOptimizationConfiguration,
@@ -29,6 +31,11 @@ from .contracts import (
 )
 from .dgbm import DGBMSettings, dgbm
 from .etabs_evaluator import ETABSConcreteEvaluator
+from .geometric_constraints import (
+	BeamColumnConnection,
+	BeamColumnGeometryError,
+	make_beam_within_column_constraint,
+)
 from .objective import (
 	ConcreteEvaluation,
 	EvaluationCallback,
@@ -44,6 +51,10 @@ from .structural_controls import (
 )
 
 __all__ = [
+	"BeamColumnConnection",
+	"BeamColumnGeometryError",
+	"ConditionalParameter",
+	"ConditionalParameterError",
 	"ConcreteMember",
 	"ConcreteMemberGroup",
 		"GroupedConcreteOptimizationConfig",
@@ -79,6 +90,7 @@ __all__ = [
 	"design_results_control",
 	"dgbm",
 	"make_column_pmm_control",
+	"make_beam_within_column_constraint",
 	"make_drift_control",
 	"make_joint_shear_control",
 	"sos",
