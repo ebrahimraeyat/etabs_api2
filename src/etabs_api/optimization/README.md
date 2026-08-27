@@ -81,10 +81,19 @@ neighbors each side — the exact current value is always kept as a choice
 too). `longitudinal_bar_size`, `concrete_fc`, and `rebar_fy` use
 `CatalogTolerance` (nearest entry in an ordered `catalog`, then `levels`
 neighbors each side). Built-in default catalogs are provided — bar sizes
-`(14,16,...,50)` mm (matching `material.get_tie_main_rebar_all_sizes`),
+`(6,8,10,...,32)` mm (`etabs_api.optimization.rebar_sizes.STANDARD_BAR_SIZES_MM`),
 concrete `fc` `(20,25,...,50)` MPa, rebar `fy` `(300,340,400,500)` MPa — and
 are fully overridable. Width and height vary independently (a full
 combination of both choice lists, not paired offsets).
+
+Rebar material *names* (`"#8"`, `"8M"`, `"8d"`, `"8"`, or any project-specific
+string) are not used to determine `longitudinal_bar_size`. Instead, the bar's
+cross-sectional area is read from ETABS and converted to a diameter
+(`rebar_sizes.diameter_from_area`), then snapped to the nearest entry in
+`STANDARD_BAR_SIZES_MM` (or a custom catalog via `rebar_sizes.bar_size_from_area`).
+Other national standards define different bar sizes; pass a different
+`catalog` to `CatalogTolerance`/`bar_size_from_area` if this default list
+does not match your project.
 
 Every tolerance has its own `enabled` flag; `rebar_fy` defaults to
 **disabled** (read as a single fixed value) since steel grade is usually a

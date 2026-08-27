@@ -1,4 +1,5 @@
 import json
+import math
 from types import SimpleNamespace
 
 import pytest
@@ -22,17 +23,21 @@ def _rectangle(material, height, width):
     return (0, material, height, width, 0, "", "")
 
 
-def _rebar_column(rebar_material, n3, n2, rebar_size, corner_size=None, tie_material="Tie"):
-    if corner_size is None:
-        corner_size = rebar_size
+def _area_for_diameter(diameter_mm):
+    return math.pi * diameter_mm ** 2 / 4.0
+
+
+def _rebar_column(rebar_material, n3, n2, bar_name, corner_name=None, tie_material="Tie"):
+    if corner_name is None:
+        corner_name = bar_name
     # MatPropLong, MatPropConfine, Pattern, ConfineType, Cover, NumberCBars,
     # NumberR3Bars, NumberR2Bars, RebarSize, TieSize, TieSpacingLongit,
     # Number2DirTieBars, Number3DirTieBars, ToBeDesigned, LongitCornerRebarSize,
     # LongitRebarArea, LongitCornerRebarArea
     return (
         rebar_material, tie_material, 0, 0, 40.0, 4,
-        n3, n2, rebar_size, 10, 100.0,
-        2, 2, False, corner_size, 0.0, 0.0,
+        n3, n2, bar_name, 10, 100.0,
+        2, 2, False, corner_name, 0.0, 0.0,
     )
 
 
@@ -56,6 +61,12 @@ def _make_etabs(beams=(), columns=(), auto_beams=None, auto_columns=None):
             raise AssertionError("get_beams_columns should not be called")
         return list(auto_beams), list(auto_columns)
 
+    rebar_areas = {}
+
+    def get_rebar_props(name):
+        # (Area, Diameter) per the real GetRebarProps signature; only Area is used.
+        return (rebar_areas[name], 0.0)
+
     frame_obj = SimpleNamespace(get_beams_columns=get_beams_columns)
     prop_frame = SimpleNamespace(
         get_rectangle=lambda section: rectangles[section],
@@ -66,8 +77,12 @@ def _make_etabs(beams=(), columns=(), auto_beams=None, auto_columns=None):
         get_fc=lambda mat: fc_by_material[mat],
         get_rebar_fy_fu=lambda rebar: fy_fu_by_rebar[rebar],
     )
-    sap_model = SimpleNamespace(FrameObj=SimpleNamespace(GetSection=get_section))
+    sap_model = SimpleNamespace(
+        FrameObj=SimpleNamespace(GetSection=get_section),
+        PropRebar=SimpleNamespace(GetRebarProps=get_rebar_props),
+    )
     etabs = SimpleNamespace(
+        software="ETABS",
         SapModel=sap_model,
         frame_obj=frame_obj,
         prop_frame=prop_frame,
@@ -75,19 +90,24 @@ def _make_etabs(beams=(), columns=(), auto_beams=None, auto_columns=None):
         set_current_unit=lambda force, length: None,
         get_json_file_path_for_table_results=lambda name: name,
     )
-    return etabs, rectangles, rebar_beams, rebar_columns, fc_by_material, fy_fu_by_rebar
+    return (
+        etabs, rectangles, rebar_beams, rebar_columns, fc_by_material, fy_fu_by_rebar, rebar_areas,
+    )
 
 
 @pytest.mark.unit
 def test_read_current_member_properties_reads_beam_and_column_values():
-    etabs, rectangles, rebar_beams, rebar_columns, fc_by_material, fy_fu_by_rebar = _make_etabs(
-        beams=[("B1", "SecB1")],
-        columns=[("C1", "SecC1")],
+    etabs, rectangles, rebar_beams, rebar_columns, fc_by_material, fy_fu_by_rebar, rebar_areas = (
+        _make_etabs(
+            beams=[("B1", "SecB1")],
+            columns=[("C1", "SecC1")],
+        )
     )
     rectangles["SecB1"] = _rectangle("Conc30", 500.0, 300.0)
     rectangles["SecC1"] = _rectangle("Conc35", 600.0, 500.0)
     rebar_beams["SecB1"] = ("A400",)
-    rebar_columns["SecC1"] = _rebar_column("A400", n3=3, n2=4, rebar_size=20)
+    rebar_areas["#8"] = _area_for_diameter(20)
+    rebar_columns["SecC1"] = _rebar_column("A400", n3=3, n2=4, bar_name="#8")
     fc_by_material["Conc30"] = 30.0
     fc_by_material["Conc35"] = 35.0
     fy_fu_by_rebar["A400"] = (400.0, 600.0)
@@ -115,16 +135,19 @@ def test_read_current_member_properties_reads_beam_and_column_values():
 
 @pytest.mark.unit
 def test_read_current_member_properties_auto_discovers_when_names_omitted():
-    etabs, rectangles, rebar_beams, rebar_columns, fc_by_material, fy_fu_by_rebar = _make_etabs(
-        beams=[("B1", "SecB1")],
-        columns=[("C1", "SecC1")],
-        auto_beams=["B1"],
-        auto_columns=["C1"],
+    etabs, rectangles, rebar_beams, rebar_columns, fc_by_material, fy_fu_by_rebar, rebar_areas = (
+        _make_etabs(
+            beams=[("B1", "SecB1")],
+            columns=[("C1", "SecC1")],
+            auto_beams=["B1"],
+            auto_columns=["C1"],
+        )
     )
     rectangles["SecB1"] = _rectangle("Conc30", 500.0, 300.0)
     rectangles["SecC1"] = _rectangle("Conc30", 600.0, 500.0)
     rebar_beams["SecB1"] = ("A400",)
-    rebar_columns["SecC1"] = _rebar_column("A400", n3=3, n2=4, rebar_size=20)
+    rebar_areas["8M"] = _area_for_diameter(20)
+    rebar_columns["SecC1"] = _rebar_column("A400", n3=3, n2=4, bar_name="8M")
     fc_by_material["Conc30"] = 30.0
     fy_fu_by_rebar["A400"] = (400.0, 600.0)
 
@@ -258,14 +281,17 @@ def test_build_property_groups_skips_members_with_no_variable_property():
 
 @pytest.mark.unit
 def test_generate_and_load_catalog_round_trip(tmp_path):
-    etabs, rectangles, rebar_beams, rebar_columns, fc_by_material, fy_fu_by_rebar = _make_etabs(
-        beams=[("B1", "SecB1")],
-        columns=[("C1", "SecC1")],
+    etabs, rectangles, rebar_beams, rebar_columns, fc_by_material, fy_fu_by_rebar, rebar_areas = (
+        _make_etabs(
+            beams=[("B1", "SecB1")],
+            columns=[("C1", "SecC1")],
+        )
     )
     rectangles["SecB1"] = _rectangle("Conc30", 500.0, 300.0)
     rectangles["SecC1"] = _rectangle("Conc30", 600.0, 500.0)
     rebar_beams["SecB1"] = ("A400",)
-    rebar_columns["SecC1"] = _rebar_column("A400", n3=3, n2=4, rebar_size=20)
+    rebar_areas["8d"] = _area_for_diameter(20)
+    rebar_columns["SecC1"] = _rebar_column("A400", n3=3, n2=4, bar_name="8d")
     fc_by_material["Conc30"] = 30.0
     fy_fu_by_rebar["A400"] = (400.0, 600.0)
     json_path = tmp_path / "catalog.json"
@@ -283,3 +309,44 @@ def test_generate_and_load_catalog_round_trip(tmp_path):
 
     assert {member.name for member in members} == {"B1", "C1"}
     assert any("width" in group.properties for group in groups)
+
+
+@pytest.mark.unit
+def test_diameter_from_area_and_nearest_standard_bar_size():
+    from etabs_api.optimization.rebar_sizes import (
+        STANDARD_BAR_SIZES_MM,
+        bar_size_from_area,
+        diameter_from_area,
+        nearest_standard_bar_size,
+    )
+
+    assert diameter_from_area(_area_for_diameter(20)) == pytest.approx(20.0)
+    assert nearest_standard_bar_size(19.4, STANDARD_BAR_SIZES_MM) == 20
+    assert bar_size_from_area(_area_for_diameter(20.3)) == 20
+
+
+@pytest.mark.unit
+def test_resolve_bar_size_ignores_the_bar_name_and_uses_area():
+    etabs, rectangles, rebar_beams, rebar_columns, fc_by_material, fy_fu_by_rebar, rebar_areas = (
+        _make_etabs(columns=[("C1", "SecC1")])
+    )
+    rectangles["SecC1"] = _rectangle("Conc30", 600.0, 500.0)
+    rebar_areas["totally-arbitrary-name"] = _area_for_diameter(25)
+    rebar_columns["SecC1"] = _rebar_column("A400", n3=3, n2=4, bar_name="totally-arbitrary-name")
+    fc_by_material["Conc30"] = 30.0
+    fy_fu_by_rebar["A400"] = (400.0, 600.0)
+
+    current = read_current_member_properties(etabs, beam_names=[], column_names=["C1"])
+
+    assert current["columns"]["C1"]["longitudinal_bar_size"] == 25
+
+
+@pytest.mark.unit
+def test_resolve_bar_size_sap2000_reads_area_from_get_prop():
+    sap_model = SimpleNamespace(
+        PropRebar=SimpleNamespace(GetProp=lambda name: ("Mat", 0, _area_for_diameter(16), 0, "", "")),
+    )
+    etabs = SimpleNamespace(software="SAP2000", SapModel=sap_model)
+
+    assert auto_catalog._resolve_bar_size(etabs, "any-name") == 16
+

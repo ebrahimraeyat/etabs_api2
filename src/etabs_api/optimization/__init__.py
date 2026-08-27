@@ -63,6 +63,12 @@ from .objective import (
 	ConcreteOptimizationResult,
 	run_concrete_optimization,
 )
+from .rebar_sizes import (
+	STANDARD_BAR_SIZES_MM,
+	bar_size_from_area,
+	diameter_from_area,
+	nearest_standard_bar_size,
+)
 from .structural_controls import (
 	collect_drift_results,
 	make_drift_control,
@@ -76,6 +82,10 @@ __all__ = [
 	"DEFAULT_CONCRETE_FC_CATALOG",
 	"DEFAULT_REBAR_FY_CATALOG",
 	"StepTolerance",
+	"STANDARD_BAR_SIZES_MM",
+	"bar_size_from_area",
+	"diameter_from_area",
+	"nearest_standard_bar_size",
 	"build_property_groups_from_catalog",
 	"build_property_groups_from_catalog_file",
 	"expand_property_catalogs",
