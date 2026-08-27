@@ -403,10 +403,9 @@ def _ensure_rebar_material(
     if name not in existing_materials:
         try:
             fu = config.rebar_fu_by_fy[int(fy)]
-        except KeyError as error:
-            raise RuntimeError(
-                f"No fu mapping in rebar_fu_by_fy for rebar_fy={fy!r}"
-            ) from error
+        except KeyError:
+            # Fallback: estimate fu as 1.25 * fy if mapping not found
+            fu = fy * 1.25
         etabs.material.add_rebar(name, fy, fu)
         existing_materials.add(name)
     return name
