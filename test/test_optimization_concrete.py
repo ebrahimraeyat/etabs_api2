@@ -8,6 +8,7 @@ from etabs_api.optimization import (
     ConcreteMemberGroup,
     ConcreteOptimizationConfig,
     GroupedConcreteOptimizationConfig,
+    MemberCheckExclusions,
     ObjectiveWeights,
     PropertyGroup,
 )
@@ -250,3 +251,23 @@ def test_grouped_space_rejects_duplicate_and_invalid_conditional_repairs():
                 ConditionalParameter("invalid", lambda space, candidate: [0.5]),
             ),
         )
+
+
+@pytest.mark.unit
+def test_member_check_exclusions_whole_rule_and_per_check():
+    exclusions = MemberCheckExclusions(
+        members=frozenset({"Roof"}),
+        by_check={"longitudinal_rebar_size": frozenset({"C1"})},
+    )
+
+    assert exclusions.is_excluded("Roof", "anything")
+    assert exclusions.is_excluded("C1", "longitudinal_rebar_size")
+    assert not exclusions.is_excluded("C1", "section_area")
+    assert not exclusions.is_excluded("C2", "longitudinal_rebar_size")
+
+
+@pytest.mark.unit
+def test_member_check_exclusions_default_is_empty():
+    exclusions = MemberCheckExclusions()
+
+    assert not exclusions.is_excluded("Any", "check")

@@ -1,5 +1,5 @@
 from ast import Name
-from typing import Union
+from typing import Sequence, Union
 import enum
 import math
 import copy
@@ -9,7 +9,7 @@ import pandas as pd
 from .python_functions import change_unit, broadcast
 
 
-__all__ = ['PropFrame']
+__all__ = ['PropFrame', 'resolve_corner_bar_size']
 
 map_columns_of_concrete_rectangular_column = {
             'RebarMatL': 'Longitudinal Bar Material',
@@ -42,6 +42,36 @@ class CompareTwoColumnsEnum(enum.IntEnum):
     material = 8
     OK = 9
     not_checked = 10
+
+
+def resolve_corner_bar_size(
+    longitudinal_bar_size: Union[int, float],
+    bar_size_catalog: Sequence[Union[int, float]],
+    *,
+    use_next_corner_bar_size: bool = False,
+):
+    '''Return the corner bar size derived from the longitudinal bar size.
+
+    By default the corner size equals the longitudinal size. When
+    ``use_next_corner_bar_size`` is enabled, it returns the next larger size
+    from ``bar_size_catalog``, clamped to the catalog maximum.
+    '''
+    if not use_next_corner_bar_size:
+        return longitudinal_bar_size
+    sizes = [float(size) for size in bar_size_catalog]
+    if not sizes:
+        raise ValueError("bar_size_catalog cannot be empty when use_next_corner_bar_size is enabled")
+    if sizes != sorted(sizes) or len(sizes) != len(set(sizes)):
+        raise ValueError("bar_size_catalog must be strictly increasing")
+    longitudinal_value = float(longitudinal_bar_size)
+    if longitudinal_value not in sizes:
+        raise ValueError(
+            f"longitudinal_bar_size {longitudinal_bar_size!r} is not part of bar_size_catalog"
+        )
+    index = sizes.index(longitudinal_value)
+    if index + 1 < len(sizes):
+        return bar_size_catalog[index + 1]
+    return bar_size_catalog[index]
 
 
 class PropFrame:
@@ -85,6 +115,7 @@ class PropFrame:
         number_2dir_tie_bars: int = 2,
         number_3dir_tie_bars: int = 2,
         design: bool = False,
+        corner_bar_size: Union[str, None] = None,
         ):
         self.SapModel.PropFrame.SetRectangle(name, concrete, height, width)
         ret = self.SapModel.propframe.SetRebarColumn(
@@ -93,9 +124,22 @@ class PropFrame:
             main_rebar_size, tie_rebar_size, tie_space,
             number_2dir_tie_bars, number_3dir_tie_bars, design,
             )
-        if ret == 0:
-            return True
-        return False
+        if ret != 0:
+            return False
+        if corner_bar_size is not None and corner_bar_size != main_rebar_size:
+            self.set_corner_bar_sizes({name: corner_bar_size})
+        return True
+
+    def set_corner_bar_sizes(self, corner_sizes: dict) -> int:
+        '''Override corner bar sizes for the given sections via the reinforcing table.'''
+        if not corner_sizes:
+            return 0
+        table_key = "Frame Section Property Definitions - Concrete Column Reinforcing"
+        df = self.etabs.database.read(table_key, to_dataframe=True)
+        df["BarSizeCorn"] = df["Name"].map(corner_sizes).fillna(df["BarSizeCorn"])
+        if self.etabs.etabs_main_version < 20:
+            df = df.rename(columns=map_columns_of_concrete_rectangular_column)
+        return self.etabs.database.write(table_key, df)
     
     def create_concrete_column_sections(
         self,

@@ -1,6 +1,7 @@
 from .concrete import (
 	ConditionalParameter,
 	ConditionalParameterError,
+	MemberCheckExclusions,
 	ConcreteMember,
 	ConcreteMemberGroup,
 	ConcreteOptimizationConfiguration,
@@ -34,7 +35,12 @@ from .etabs_evaluator import ETABSConcreteEvaluator
 from .geometric_constraints import (
 	BeamColumnConnection,
 	BeamColumnGeometryError,
+	ColumnCompareProperties,
+	ColumnHierarchyError,
+	ColumnHierarchyLink,
+	DEFAULT_STACKED_COLUMN_CHECKS,
 	make_beam_within_column_constraint,
+	make_stacked_column_constraint,
 )
 from .objective import (
 	ConcreteEvaluation,
@@ -53,8 +59,13 @@ from .structural_controls import (
 __all__ = [
 	"BeamColumnConnection",
 	"BeamColumnGeometryError",
+	"ColumnCompareProperties",
+	"ColumnHierarchyError",
+	"ColumnHierarchyLink",
 	"ConditionalParameter",
 	"ConditionalParameterError",
+	"DEFAULT_STACKED_COLUMN_CHECKS",
+	"MemberCheckExclusions",
 	"ConcreteMember",
 	"ConcreteMemberGroup",
 		"GroupedConcreteOptimizationConfig",
@@ -91,6 +102,7 @@ __all__ = [
 	"dgbm",
 	"make_column_pmm_control",
 	"make_beam_within_column_constraint",
+	"make_stacked_column_constraint",
 	"make_drift_control",
 	"make_joint_shear_control",
 	"sos",

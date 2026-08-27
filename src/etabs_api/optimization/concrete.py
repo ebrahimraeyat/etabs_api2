@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from itertools import product
-from typing import Any, Callable, Mapping, Optional, Sequence, Union
+from typing import Any, Callable, Iterable, Mapping, Optional, Sequence, Union
 
 import numpy as np
 
@@ -86,6 +86,28 @@ class ConditionalParameter:
             raise ValueError("Conditional parameter name cannot be empty")
         if not callable(self.repair):
             raise TypeError("Conditional parameter repair must be callable")
+
+
+@dataclass(frozen=True)
+class MemberCheckExclusions:
+    """Skip a subject member from a whole conditional rule or from named checks."""
+
+    members: Iterable[str] = frozenset()
+    by_check: Mapping[str, Iterable[str]] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "members", frozenset(str(member) for member in self.members))
+        normalized = {
+            str(check_name): frozenset(str(member) for member in members)
+            for check_name, members in self.by_check.items()
+        }
+        object.__setattr__(self, "by_check", normalized)
+
+    def is_excluded(self, member_name: str, check_name: str) -> bool:
+        member_name = str(member_name)
+        if member_name in self.members:
+            return True
+        return member_name in self.by_check.get(str(check_name), frozenset())
 
 
 def _validate_property_name(property_name: str) -> None:

@@ -65,11 +65,13 @@ from etabs_api.optimization import (
     ETABSMaterialCostCollector,
     GroupedConcreteOptimizationConfig,
     MaterialCostConfig,
+    MemberCheckExclusions,
     OptimizationSettings,
     PropertyGroup,
     design_results_control,
     make_column_pmm_control,
     make_beam_within_column_constraint,
+    make_stacked_column_constraint,
     make_drift_control,
     make_joint_shear_control,
     run_concrete_optimization,
@@ -95,6 +97,10 @@ FIXED_TIE_SPACING = 100.0
 FIXED_COVER = 40.0
 PMM_LIMIT = 1.05
 CHECK_BEAM_WITHIN_COLUMN = True
+CHECK_STACKED_COLUMNS = True
+# Roof columns may use a larger longitudinal bar than the column below them.
+ROOF_COLUMN_NAMES = ()
+USE_NEXT_CORNER_BAR_SIZE = False
 
 # Prices use one project-defined currency. Concrete is priced per m3 and
 # reinforcement per kg. All bar sizes currently have the same price, while
@@ -231,11 +237,21 @@ def build_config(
     beam_names: tuple[str, ...],
     column_names: tuple[str, ...],
 ) -> GroupedConcreteOptimizationConfig:
-    conditional_parameters = (
-        (make_beam_within_column_constraint(etabs, beam_names),)
-        if CHECK_BEAM_WITHIN_COLUMN
-        else ()
-    )
+    conditional_parameters = ()
+    if CHECK_BEAM_WITHIN_COLUMN:
+        conditional_parameters += (make_beam_within_column_constraint(etabs, beam_names),)
+    if CHECK_STACKED_COLUMNS:
+        conditional_parameters += (
+            make_stacked_column_constraint(
+                etabs,
+                column_names,
+                bar_size_catalog=BAR_SIZE_CHOICES,
+                use_next_corner_bar_size=USE_NEXT_CORNER_BAR_SIZE,
+                exclusions=MemberCheckExclusions(
+                    by_check={"longitudinal_rebar_size": frozenset(ROOF_COLUMN_NAMES)},
+                ),
+            ),
+        )
     return GroupedConcreteOptimizationConfig(
         members=(
             *(ConcreteMember(name, "beam", defaults={"concrete_fc": 30, "rebar_fy": 400})
@@ -484,6 +500,42 @@ feasible combination fail while the configuration is built.
 
 Leave `CHECK_BEAM_WITHIN_COLUMN = False` to disable the rule and all related
 topology inspection. Beam endpoints without a connected column are accepted.
+Pass `exclusions=MemberCheckExclusions(members={...})` to skip a beam
+entirely.
+
+### Stacked-Column Hierarchy
+
+`make_stacked_column_constraint(etabs, column_names)` prepares the optional
+rule that keeps each column from being weaker than the column supporting it.
+It discovers vertical stacks with `FrameObj.group_stacked_columns_by_points`
+and forms every adjacent pair touching a configured column, including the
+current section of a supporting column left out of optimization.
+
+Every criterion from `CompareTwoColumnsEnum` is selectable through `checks`,
+except `local_axes`, which is always enforced: if a column pair is not
+aligned by a multiple of 90 degrees, dimension and bar-count comparisons are
+meaningless, and building the rule fails immediately. The default `checks`
+covers `section_area`, `corner_rebar_size`, `longitudinal_rebar_size`,
+`total_rebar_area`, `section_dimension`, `rebar_number`, and `material`.
+`rebar_slop` (the upper column's section may be up to 10 mm smaller than the
+one below, after axis conversion) is opt-in; add it explicitly to `checks`.
+
+Corner bar size is not an independent optimization choice: it always equals
+the longitudinal bar size unless `use_next_corner_bar_size=True`, in which
+case it becomes the next larger size from `bar_size_catalog`, clamped to the
+catalog maximum. `PropFrame.create_concrete_column` accepts an optional
+`corner_bar_size` so `apply_design` can create the matching section once
+`resolve_corner_bar_size` picks the value.
+
+Pass `exclusions=MemberCheckExclusions(...)` to skip an upper column from the
+whole rule (`members={...}`) or from named checks only
+(`by_check={"longitudinal_rebar_size": {...}}`), which is how a roof column
+can use a larger longitudinal bar than the column below while every other
+check, such as `corner_rebar_size`, still applies. Invalid candidates are
+repaired deterministically by the smallest catalog-index change across the
+upper and lower column, without weakening any check that was already
+satisfied. Missing rebar/material data and catalogs with no feasible
+combination fail while the configuration is built.
 
 ## Adding Project Controls
 
