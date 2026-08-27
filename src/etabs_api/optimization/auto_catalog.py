@@ -8,6 +8,12 @@ Workflow: :func:`read_current_member_properties` (ETABS reads) ->
 edit if desired -> :func:`build_property_groups_from_catalog` (pure). The
 ``generate_editable_catalog``/``build_property_groups_from_catalog_file``
 helpers persist the editable dict as JSON between the two stages.
+
+Phase E, :func:`make_auto_catalog_apply_design`, closes the loop by building
+the ``apply_design`` callable ``ETABSConcreteEvaluator`` needs to turn a
+decoded design (same shape as :meth:`GroupedDesignSpace.decode`) back into
+real ETABS materials/sections, so a catalog built here can drive an actual
+``run_concrete_optimization`` run without hand-written section-naming code.
 """
 
 from __future__ import annotations
@@ -15,10 +21,11 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Mapping, Sequence, Union, cast
+from typing import Any, Callable, Mapping, Sequence, Union, cast
 
 from .concrete import ConcreteMember, PropertyGroup
 from .rebar_sizes import STANDARD_BAR_SIZES_MM, bar_size_from_area
+from ..prop_frame import resolve_corner_bar_size
 
 Number = Union[int, float]
 
@@ -323,3 +330,207 @@ def build_property_groups_from_catalog_file(
     with open(json_path, 'r', encoding='utf-8') as handle:
         expanded = json.load(handle)
     return build_property_groups_from_catalog(expanded)
+
+
+# ---------------------------------------------------------------------------
+# Phase E: apply a decoded catalog design back onto the ETABS model
+# ---------------------------------------------------------------------------
+
+ApplyDesign = Callable[[Any, Mapping[str, Mapping[str, Any]]], None]
+
+
+@dataclass(frozen=True)
+class AutoCatalogApplyDesignConfig:
+    """Fixed detailing inputs needed to turn a decoded auto-catalog design into
+    ETABS materials/sections.
+
+    Only ``width``/``height``/``concrete_fc``/``rebar_fy`` (and, for columns,
+    ``longitudinal_bar_size``/``bars_2dir``/``bars_3dir``) are optimization
+    variables read by :func:`read_current_member_properties`. Ties, cover,
+    and the corner-bar policy stay fixed project inputs, supplied here once.
+    """
+
+    tie_material: str
+    tie_size: int
+    tie_space: float
+    cover: float
+    rebar_fu_by_fy: Mapping[int, int]
+    concrete_name_prefix: str = "AUTO_C"
+    rebar_name_prefix: str = "AUTO_FY"
+    section_name_prefix: str = "AUTO"
+    corner_bar_size_catalog: tuple[Number, ...] = ()
+    use_next_corner_bar_size: bool = False
+
+    def __post_init__(self) -> None:
+        if not self.tie_material:
+            raise ValueError("tie_material cannot be empty")
+        if self.tie_size <= 0:
+            raise ValueError("tie_size must be positive")
+        if self.tie_space <= 0:
+            raise ValueError("tie_space must be positive")
+        if self.cover < 0:
+            raise ValueError("cover cannot be negative")
+        if not self.rebar_fu_by_fy:
+            raise ValueError("rebar_fu_by_fy must define at least one fy -> fu mapping")
+        if self.use_next_corner_bar_size and not self.corner_bar_size_catalog:
+            raise ValueError(
+                "corner_bar_size_catalog is required when use_next_corner_bar_size is enabled"
+            )
+
+
+def _ensure_concrete_material(
+    etabs: Any,
+    properties: Mapping[str, Any],
+    config: AutoCatalogApplyDesignConfig,
+    existing_materials: set[str],
+) -> str:
+    fc = properties["concrete_fc"]
+    name = f"{config.concrete_name_prefix}{fc:g}"
+    if name not in existing_materials:
+        etabs.material.add_concrete(name, fc)
+        existing_materials.add(name)
+    return name
+
+
+def _ensure_rebar_material(
+    etabs: Any,
+    properties: Mapping[str, Any],
+    config: AutoCatalogApplyDesignConfig,
+    existing_materials: set[str],
+) -> str:
+    fy = properties["rebar_fy"]
+    name = f"{config.rebar_name_prefix}{fy:g}"
+    if name not in existing_materials:
+        try:
+            fu = config.rebar_fu_by_fy[int(fy)]
+        except KeyError as error:
+            raise RuntimeError(
+                f"No fu mapping in rebar_fu_by_fy for rebar_fy={fy!r}"
+            ) from error
+        etabs.material.add_rebar(name, fy, fu)
+        existing_materials.add(name)
+    return name
+
+
+def _beam_section_name(properties: Mapping[str, Any], config: AutoCatalogApplyDesignConfig) -> str:
+    return "_".join((
+        config.section_name_prefix, "B",
+        f"W{properties['width']:g}", f"H{properties['height']:g}",
+        f"FC{properties['concrete_fc']:g}", f"FY{properties['rebar_fy']:g}",
+    ))
+
+
+def _column_section_name(properties: Mapping[str, Any], config: AutoCatalogApplyDesignConfig) -> str:
+    return "_".join((
+        config.section_name_prefix, "C",
+        f"W{properties['width']:g}", f"H{properties['height']:g}",
+        f"FC{properties['concrete_fc']:g}", f"FY{properties['rebar_fy']:g}",
+        f"N2{properties['bars_2dir']}", f"N3{properties['bars_3dir']}",
+        f"D{properties['longitudinal_bar_size']:g}",
+    ))
+
+
+def _create_or_reuse_beam_section(
+    etabs: Any,
+    properties: Mapping[str, Any],
+    concrete_name: str,
+    rebar_name: str,
+    config: AutoCatalogApplyDesignConfig,
+    existing_sections: set[str],
+) -> str:
+    section_name = _beam_section_name(properties, config)
+    if section_name not in existing_sections:
+        created = etabs.prop_frame.create_concrete_beam(
+            section_name, concrete_name, properties["height"], properties["width"],
+            rebar_name, config.tie_material, config.cover,
+        )
+        if not created:
+            raise RuntimeError(f"Could not create ETABS section {section_name!r}")
+        existing_sections.add(section_name)
+    return section_name
+
+
+def _create_or_reuse_column_section(
+    etabs: Any,
+    properties: Mapping[str, Any],
+    concrete_name: str,
+    rebar_name: str,
+    tie_bar_name: str,
+    bar_size_names: Mapping[str, str],
+    config: AutoCatalogApplyDesignConfig,
+    existing_sections: set[str],
+) -> str:
+    section_name = _column_section_name(properties, config)
+    if section_name in existing_sections:
+        return section_name
+    bar_size = properties["longitudinal_bar_size"]
+    try:
+        main_bar_name = bar_size_names[str(int(bar_size))]
+    except KeyError as error:
+        raise RuntimeError(
+            f"ETABS model has no rebar property for diameter {bar_size}"
+        ) from error
+    corner_bar_name = main_bar_name
+    if config.use_next_corner_bar_size:
+        corner_bar_size = resolve_corner_bar_size(
+            bar_size, config.corner_bar_size_catalog, use_next_corner_bar_size=True,
+        )
+        try:
+            corner_bar_name = bar_size_names[str(int(corner_bar_size))]
+        except KeyError as error:
+            raise RuntimeError(
+                f"ETABS model has no rebar property for corner diameter {corner_bar_size}"
+            ) from error
+    created = etabs.prop_frame.create_concrete_column(
+        section_name, concrete_name, properties["height"], properties["width"],
+        rebar_name, config.tie_material, config.cover,
+        properties["bars_3dir"], properties["bars_2dir"], main_bar_name, tie_bar_name,
+        tie_space=config.tie_space, corner_bar_size=corner_bar_name,
+    )
+    if not created:
+        raise RuntimeError(f"Could not create ETABS section {section_name!r}")
+    existing_sections.add(section_name)
+    return section_name
+
+
+def make_auto_catalog_apply_design(config: AutoCatalogApplyDesignConfig) -> ApplyDesign:
+    """Build the ``apply_design`` callable ``ETABSConcreteEvaluator`` needs.
+
+    Every candidate decoded from a catalog built by this module has a fixed,
+    known shape (``member_type``, ``width``, ``height``, ``concrete_fc``,
+    ``rebar_fy``, plus ``longitudinal_bar_size``/``bars_2dir``/``bars_3dir``
+    for columns). This creates the matching concrete/rebar materials and
+    beam/column section once per unique candidate value (reusing it on every
+    later occurrence) and assigns it to each member.
+    """
+
+    def apply_design(etabs: Any, design: Mapping[str, Mapping[str, Any]]) -> None:
+        existing_materials = set(etabs.material.get_name_list())
+        existing_sections = set(etabs.prop_frame.get_name_list())
+        _, _, bar_size_names = etabs.material.get_tie_main_rebar_all_sizes()
+        try:
+            tie_bar_name = bar_size_names[str(int(config.tie_size))]
+        except KeyError as error:
+            raise RuntimeError(
+                f"ETABS model has no rebar property for tie diameter {config.tie_size}"
+            ) from error
+
+        for frame_name, properties in design.items():
+            concrete_name = _ensure_concrete_material(etabs, properties, config, existing_materials)
+            rebar_name = _ensure_rebar_material(etabs, properties, config, existing_materials)
+            if properties["member_type"] == "beam":
+                section_name = _create_or_reuse_beam_section(
+                    etabs, properties, concrete_name, rebar_name, config, existing_sections,
+                )
+            else:
+                section_name = _create_or_reuse_column_section(
+                    etabs, properties, concrete_name, rebar_name, tie_bar_name, bar_size_names,
+                    config, existing_sections,
+                )
+            result = etabs.SapModel.FrameObj.SetSection(frame_name, section_name)
+            if result not in (None, 0):
+                raise RuntimeError(
+                    f"Could not assign section {section_name!r} to {frame_name!r}: {result}"
+                )
+
+    return apply_design

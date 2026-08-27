@@ -1,4 +1,5 @@
 from .auto_catalog import (
+	AutoCatalogApplyDesignConfig,
 	AutoCatalogConfig,
 	CatalogTolerance,
 	DEFAULT_BAR_SIZE_CATALOG,
@@ -9,6 +10,7 @@ from .auto_catalog import (
 	build_property_groups_from_catalog_file,
 	expand_property_catalogs,
 	generate_editable_catalog,
+	make_auto_catalog_apply_design,
 	read_current_member_properties,
 )
 from .concrete import (
@@ -76,6 +78,7 @@ from .structural_controls import (
 )
 
 __all__ = [
+	"AutoCatalogApplyDesignConfig",
 	"AutoCatalogConfig",
 	"CatalogTolerance",
 	"DEFAULT_BAR_SIZE_CATALOG",
@@ -90,6 +93,7 @@ __all__ = [
 	"build_property_groups_from_catalog_file",
 	"expand_property_catalogs",
 	"generate_editable_catalog",
+	"make_auto_catalog_apply_design",
 	"read_current_member_properties",
 	"BeamColumnConnection",
 	"BeamColumnGeometryError",

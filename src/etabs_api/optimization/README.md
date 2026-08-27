@@ -104,6 +104,62 @@ are always read and kept fixed; they are not part of this tolerance feature.
 Members that end up with identical choice sets are merged into a single
 `PropertyGroup` to keep the discrete design space small.
 
+## Connecting An Auto-Generated Catalog To A Real Run
+
+`GroupedConcreteOptimizationConfig` and `ETABSConcreteEvaluator` still need an
+`apply_design` callable that turns each decoded candidate back into ETABS
+materials/sections. Because a catalog built by `auto_catalog` always decodes
+to the same fixed shape (`member_type`, `width`, `height`, `concrete_fc`,
+`rebar_fy`, plus `longitudinal_bar_size`/`bars_2dir`/`bars_3dir` for columns),
+`make_auto_catalog_apply_design` builds that callable directly, without the
+hand-written `_material_names`/`_section_name`/`apply_design` helpers shown in
+the example below:
+
+```python
+from etabs_api.optimization import (
+    AutoCatalogApplyDesignConfig,
+    ETABSConcreteEvaluator,
+    GroupedConcreteOptimizationConfig,
+    OptimizationSettings,
+    build_property_groups_from_catalog_file,
+    generate_editable_catalog,
+    make_auto_catalog_apply_design,
+    run_concrete_optimization,
+)
+
+json_path = generate_editable_catalog(etabs)
+members, property_groups = build_property_groups_from_catalog_file(json_path)
+config = GroupedConcreteOptimizationConfig(members=members, property_groups=property_groups)
+
+apply_design = make_auto_catalog_apply_design(
+    AutoCatalogApplyDesignConfig(
+        tie_material="OPT_TIE_FY300",   # must already exist in the model
+        tie_size=10,
+        tie_space=100.0,
+        cover=40.0,
+        rebar_fu_by_fy={300: 500, 340: 500, 400: 600, 500: 650},
+    )
+)
+evaluator = ETABSConcreteEvaluator(etabs, apply_design, quantity_collector=...)
+
+result = run_concrete_optimization(config, evaluator, settings=OptimizationSettings(population_size=4, max_iterations=2))
+```
+
+`AutoCatalogApplyDesignConfig` fixes the detailing inputs the catalog does not
+vary: tie material/size/spacing, cover, and the `rebar_fy -> fu` mapping
+needed whenever `add_rebar` must create a new steel grade. Concrete and rebar
+materials (`AUTO_C{fc}`, `AUTO_FY{fy}` by default) and sections
+(`AUTO_B_...`/`AUTO_C_...` by default, one per unique candidate) are created
+once and reused for every later occurrence; override the `*_name_prefix`
+fields to avoid clashing with existing project names. Pass
+`corner_bar_size_catalog`/`use_next_corner_bar_size=True` to make the corner
+bar one size larger than the longitudinal bar, as
+`resolve_corner_bar_size` does in the hand-written example below.
+
+Provide a `quantity_collector` (see `ETABSMaterialCostCollector` below) or a
+`collect_evaluation` callback and any `ControlSpec`s the project needs; only
+section/material creation is generic.
+
 ## Complete ETABS Example
 
 The following example attaches to the running ETABS instance, creates candidate
