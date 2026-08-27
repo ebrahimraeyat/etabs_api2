@@ -163,13 +163,29 @@ def make_drift_control(
     return drift_control
 
 
-def make_joint_shear_control(limit: float = 1.0):
+def _joint_shear_structure_type(etabs: Any, settings: Mapping[str, Any]) -> str:
+    # ACI 318 joint-shear phi is 0.75 for Intermediate systems and 0.85 otherwise;
+    # 'M' in either direction governs with the stricter (Intermediate) phi.
+    ductilities = etabs.get_x_and_y_system_ductility(d=settings)
+    return "Sway Intermediate" if "M" in ductilities else "Sway Special"
+
+
+def make_joint_shear_control(
+    limit: float = 1.0,
+    settings: Mapping[str, Any] | None = None,
+):
     """Create a control for the maximum ETABS major/minor joint-shear ratio."""
     if not math.isfinite(limit) or limit <= 0:
         raise ValueError("Joint-shear limit must be positive")
 
     def joint_shear_control(context: EvaluationContext) -> ControlResult:
-        frame = context.etabs.create_joint_shear_bcc_file(create_file=False)
+        resolved_settings = _model_settings(context.etabs, settings)
+        structure_type = _joint_shear_structure_type(context.etabs, resolved_settings)
+        frame = context.etabs.create_joint_shear_bcc_file(
+            structure_type=structure_type,
+            open_main_file=True,
+            create_file=True,
+        )
         ratio_columns = ("JSMajRatio", "JSMinRatio")
         if frame is None or frame.empty or not set(ratio_columns).issubset(frame.columns):
             return ControlResult(

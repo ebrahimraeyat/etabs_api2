@@ -66,12 +66,20 @@ def test_joint_shear_control_uses_maximum_major_or_minor_ratio():
         "BCMajRatio": [1.5, 1.4],
         "BCMinRatio": [1.3, 1.2],
     })
+    calls = []
     etabs = SimpleNamespace(
-        create_joint_shear_bcc_file=lambda **kwargs: frame,
+        get_settings_from_model=lambda: {"x_system": [2, 1]},
+        get_x_and_y_system_ductility=lambda d: ["M", "H"],
+        create_joint_shear_bcc_file=lambda **kwargs: calls.append(kwargs) or frame,
     )
 
     result = make_joint_shear_control()(_context(etabs))
 
+    assert calls == [{
+        "structure_type": "Sway Intermediate",
+        "open_main_file": True,
+        "create_file": True,
+    }]
     assert result.value == pytest.approx(1.05)
     assert result.limit == pytest.approx(1.0)
     assert result.details == {
@@ -83,9 +91,24 @@ def test_joint_shear_control_uses_maximum_major_or_minor_ratio():
 
 
 @pytest.mark.unit
+def test_joint_shear_control_uses_sway_special_when_no_direction_is_intermediate():
+    calls = []
+    etabs = SimpleNamespace(
+        get_settings_from_model=lambda: {},
+        get_x_and_y_system_ductility=lambda d: ["H", "L"],
+        create_joint_shear_bcc_file=lambda **kwargs: calls.append(kwargs) or pd.DataFrame(),
+    )
+
+    make_joint_shear_control()(_context(etabs))
+
+    assert calls[0]["structure_type"] == "Sway Special"
+
+
+@pytest.mark.unit
 def test_missing_drift_and_joint_shear_results_are_hard_violations():
     etabs = SimpleNamespace(
         get_settings_from_model=lambda: {},
+        get_x_and_y_system_ductility=lambda d: ["H", "H"],
         create_joint_shear_bcc_file=lambda **kwargs: pd.DataFrame(),
     )
 

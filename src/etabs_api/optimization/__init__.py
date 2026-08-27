@@ -1,3 +1,16 @@
+from .auto_catalog import (
+	AutoCatalogConfig,
+	CatalogTolerance,
+	DEFAULT_BAR_SIZE_CATALOG,
+	DEFAULT_CONCRETE_FC_CATALOG,
+	DEFAULT_REBAR_FY_CATALOG,
+	StepTolerance,
+	build_property_groups_from_catalog,
+	build_property_groups_from_catalog_file,
+	expand_property_catalogs,
+	generate_editable_catalog,
+	read_current_member_properties,
+)
 from .concrete import (
 	ConditionalParameter,
 	ConditionalParameterError,
@@ -57,6 +70,17 @@ from .structural_controls import (
 )
 
 __all__ = [
+	"AutoCatalogConfig",
+	"CatalogTolerance",
+	"DEFAULT_BAR_SIZE_CATALOG",
+	"DEFAULT_CONCRETE_FC_CATALOG",
+	"DEFAULT_REBAR_FY_CATALOG",
+	"StepTolerance",
+	"build_property_groups_from_catalog",
+	"build_property_groups_from_catalog_file",
+	"expand_property_catalogs",
+	"generate_editable_catalog",
+	"read_current_member_properties",
 	"BeamColumnConnection",
 	"BeamColumnGeometryError",
 	"ColumnCompareProperties",

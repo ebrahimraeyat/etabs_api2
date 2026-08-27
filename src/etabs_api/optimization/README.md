@@ -41,6 +41,60 @@ group defines one or more property catalogs.
 - Column variables may include `bars_2dir`, `bars_3dir`, and
     `longitudinal_bar_size`. Tie size and spacing remain fixed project inputs.
 
+## Auto-Generating Catalogs From The Current Model
+
+Hand-writing `PropertyGroup`/`ConcreteMember` literals is tedious once a
+project already has a nearly-optimal model. `etabs_api.optimization.auto_catalog`
+derives them instead, by reading each beam/column's CURRENT section, rebar,
+and material values and expanding them by a small, per-property tolerance:
+
+```python
+from etabs_api.optimization import (
+    AutoCatalogConfig,
+    StepTolerance,
+    build_property_groups_from_catalog_file,
+    generate_editable_catalog,
+)
+
+config = AutoCatalogConfig(
+    column_width=StepTolerance(step=50.0, levels=1),   # +/- 5 cm
+    column_height=StepTolerance(step=50.0, levels=2),  # +/- 5 and 10 cm
+)
+json_path = generate_editable_catalog(etabs, config=config)  # beam/column names optional
+
+# Inspect/hand-edit json_path here (tweak a choice list, flip "enabled", etc.)
+
+members, property_groups = build_property_groups_from_catalog_file(json_path)
+config = GroupedConcreteOptimizationConfig(members=members, property_groups=property_groups)
+```
+
+If `beam_names`/`column_names` are omitted, every concrete beam/column in the
+model is discovered via `FrameObj.get_beams_columns`. The generated JSON has
+one entry per member/property: `{"enabled": bool, "choices": [...]}` — the
+user (or a GUI) can freely edit `choices` or flip `enabled` before the second
+call builds the final objects.
+
+Each property has its own tolerance in `AutoCatalogConfig`:
+`column_width`/`column_height`/`beam_width`/`beam_height` use `StepTolerance`
+(current value snapped to the nearest multiple of `step`, then `levels`
+neighbors each side — the exact current value is always kept as a choice
+too). `longitudinal_bar_size`, `concrete_fc`, and `rebar_fy` use
+`CatalogTolerance` (nearest entry in an ordered `catalog`, then `levels`
+neighbors each side). Built-in default catalogs are provided — bar sizes
+`(14,16,...,50)` mm (matching `material.get_tie_main_rebar_all_sizes`),
+concrete `fc` `(20,25,...,50)` MPa, rebar `fy` `(300,340,400,500)` MPa — and
+are fully overridable. Width and height vary independently (a full
+combination of both choice lists, not paired offsets).
+
+Every tolerance has its own `enabled` flag; `rebar_fy` defaults to
+**disabled** (read as a single fixed value) since steel grade is usually a
+project-wide choice, not a per-member optimization variable — pass
+`rebar_fy=CatalogTolerance(enabled=True)` to opt in. `bars_2dir`/`bars_3dir`
+are always read and kept fixed; they are not part of this tolerance feature.
+
+Members that end up with identical choice sets are merged into a single
+`PropertyGroup` to keep the discrete design space small.
+
 ## Complete ETABS Example
 
 The following example attaches to the running ETABS instance, creates candidate
@@ -426,9 +480,17 @@ drift table.
 
 The drift control uses `Max Drift` when the torsion ratio is greater than
 `1.2`; otherwise it uses `Avg Drift`. It compares the selected value with
-`Allowable Drift`. `make_joint_shear_control()` compares the maximum of
-`JSMajRatio` and `JSMinRatio` with its default limit of `1.0`. Missing result
-tables fail both controls.
+`Allowable Drift`. Missing result tables fail both controls.
+
+`make_joint_shear_control(limit=1.0, settings=None)` reads the saved GUI
+settings from ETABS when no dictionary is supplied (same as the drift
+control) and calls `EtabsModel.get_x_and_y_system_ductility` to determine the
+governing joint-shear `structure_type`: `"Sway Intermediate"` when either
+direction is `"M"`, otherwise `"Sway Special"`. It then calls
+`create_joint_shear_bcc_file` with that `structure_type`, `open_main_file=True`,
+and `create_file=True`, so ETABS applies the matching phi and framing-type
+overrides in a separate `js` file before reopening the main file. The control
+compares the maximum of `JSMajRatio` and `JSMinRatio` with its limit.
 
 Save the example as a script in the higher-level application and run it with
 the same environment in which `etabs_api` is installed:
