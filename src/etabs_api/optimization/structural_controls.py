@@ -91,10 +91,68 @@ def collect_drift_results(etabs: Any, settings: Mapping[str, Any]) -> pd.DataFra
     return pd.DataFrame(result[0], columns=result[1])
 
 
+def _drift_frame(result: Any) -> pd.DataFrame:
+    if isinstance(result, pd.DataFrame):
+        return result.copy()
+    if result is None or result[0] is None or result[1] is None:
+        return pd.DataFrame()
+    return pd.DataFrame(result[0], columns=result[1])
+
+
+def _valid_drift_data(frame: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame] | None:
+    required = {"Max Drift", "Avg Drift", "Ratio", "Allowable Drift"}
+    if frame.empty or not required.issubset(frame.columns):
+        return None
+    numeric = frame.loc[:, list(required)].apply(pd.to_numeric, errors="coerce")
+    valid = numeric.notna().all(axis=1) & numeric["Allowable Drift"].gt(0)
+    if not valid.any():
+        return None
+    return frame.loc[valid].reset_index(drop=True), numeric.loc[valid].reset_index(drop=True)
+
+
+def _shared_drift_dataset(
+    context: EvaluationContext,
+    settings: Mapping[str, Any],
+    provider: DriftResultProvider,
+    *,
+    torsion_limit: float,
+    dynamic_story_threshold: int,
+    force_dynamic_for_torsion: bool,
+) -> tuple[pd.DataFrame, pd.DataFrame | None, bool]:
+    """Fetch (and cache) the drift/torsion table both controls share.
+
+    Torsion governs whether a tall, torsionally irregular building must be
+    rerun with dynamic analysis, so this is computed once and reused by
+    ``make_drift_control`` regardless of which control runs first.
+    """
+    if "drift_dataset" in context.cache:
+        cached_frame, cached_numeric, cached_dynamic = context.cache["drift_dataset"]
+        return cached_frame, cached_numeric, cached_dynamic
+
+    frame = _drift_frame(provider(context.etabs, settings))
+    validated = _valid_drift_data(frame)
+    dynamic_required = bool(settings.get("dynamic_analysis_groupbox", False))
+    if validated is not None and force_dynamic_for_torsion and not dynamic_required:
+        _, numeric = validated
+        no_story, _, _ = _drift_parameters(settings)
+        if no_story > dynamic_story_threshold and float(numeric["Ratio"].max()) >= torsion_limit:
+            dynamic_settings = dict(settings)
+            dynamic_settings["dynamic_analysis_groupbox"] = True
+            frame = _drift_frame(provider(context.etabs, dynamic_settings))
+            validated = _valid_drift_data(frame)
+            dynamic_required = True
+
+    result_frame, result_numeric = validated or (frame, None)
+    context.cache["drift_dataset"] = (result_frame, result_numeric, dynamic_required)
+    return result_frame, result_numeric, dynamic_required
+
+
 def make_drift_control(
     settings: Mapping[str, Any] | None = None,
     *,
     torsion_limit: float = 1.2,
+    dynamic_story_threshold: int = 3,
+    force_dynamic_for_torsion: bool = True,
     result_provider: DriftResultProvider | None = None,
 ):
     """Create a drift control using explicit settings or ETABS model settings.
@@ -102,39 +160,35 @@ def make_drift_control(
     ``result_provider`` lets a GUI own period-file creation and dynamic scaling.
     It must return either a DataFrame or the ``(rows, fields)`` result returned by
     :meth:`EtabsModel.get_drifts`.
+
+    Reuses the dataset ``make_torsion_control`` already fetched for this
+    candidate (see ``EvaluationContext.cache``) so a tall, torsionally
+    irregular building that required a dynamic rerun is scored consistently.
+    Evaluate the torsion control before this one.
     """
     if not math.isfinite(torsion_limit) or torsion_limit <= 0:
         raise ValueError("torsion_limit must be positive")
+    if dynamic_story_threshold < 1:
+        raise ValueError("dynamic_story_threshold must be at least 1")
 
     def drift_control(context: EvaluationContext) -> ControlResult:
         resolved_settings = _model_settings(context.etabs, settings)
         provider = result_provider or collect_drift_results
-        result = provider(context.etabs, resolved_settings)
-        if isinstance(result, pd.DataFrame):
-            frame = result.copy()
-        elif result is None or result[0] is None or result[1] is None:
-            frame = pd.DataFrame()
-        else:
-            frame = pd.DataFrame(result[0], columns=result[1])
-
-        required = {"Max Drift", "Avg Drift", "Ratio", "Allowable Drift"}
-        if frame.empty or not required.issubset(frame.columns):
+        frame, numeric, _ = _shared_drift_dataset(
+            context,
+            resolved_settings,
+            provider,
+            torsion_limit=torsion_limit,
+            dynamic_story_threshold=dynamic_story_threshold,
+            force_dynamic_for_torsion=force_dynamic_for_torsion,
+        )
+        if numeric is None:
             return ControlResult(
                 value=2.0,
                 limit=1.0,
                 details={"status": "missing_drift_results"},
             )
 
-        numeric = frame.loc[:, list(required)].apply(pd.to_numeric, errors="coerce")
-        valid = numeric.notna().all(axis=1) & numeric["Allowable Drift"].gt(0)
-        if not valid.any():
-            return ControlResult(
-                value=2.0,
-                limit=1.0,
-                details={"status": "invalid_drift_results"},
-            )
-        frame = frame.loc[valid].reset_index(drop=True)
-        numeric = numeric.loc[valid].reset_index(drop=True)
         use_maximum = numeric["Ratio"].gt(float(torsion_limit))
         selected = numeric["Avg Drift"].where(~use_maximum, numeric["Max Drift"])
         utilization = selected / numeric["Allowable Drift"]
@@ -153,7 +207,6 @@ def make_drift_control(
                 numeric["Allowable Drift"].to_numpy(dtype=float)[critical_position]
             ),
         }
-        context.cache["drift_results"] = frame
         return ControlResult(
             value=float(utilization.to_numpy(dtype=float)[critical_position]),
             limit=1.0,
@@ -161,6 +214,89 @@ def make_drift_control(
         )
 
     return drift_control
+
+
+def make_torsion_control(
+    settings: Mapping[str, Any] | None = None,
+    *,
+    torsion_limit: float = 1.2,
+    severe_torsion_limit: float = 1.4,
+    torsional_penalty_factor: float = 3.0,
+    severe_penalty_factor: float = 10.0,
+    dynamic_story_threshold: int = 3,
+    force_dynamic_for_torsion: bool = True,
+    result_provider: DriftResultProvider | None = None,
+):
+    """Create a torsional-irregularity control from the maximum torsion ratio.
+
+    Evaluate this control *before* ``make_drift_control`` in the ``controls``
+    tuple: drift depends on torsion because a tall (>``dynamic_story_threshold``
+    stories), torsionally irregular building must be rerun with dynamic
+    analysis, and that rerun result is what the drift control must score too
+    (shared through ``EvaluationContext.cache``).
+
+    Below ``torsion_limit`` (1.2 by default) the structure is regular and the
+    control has no violation; the closer the ratio is to 1, the better. From
+    ``torsion_limit`` to ``severe_torsion_limit`` (1.4 by default) the
+    structure is torsionally irregular and the violation grows
+    ``torsional_penalty_factor`` times faster than the ratio itself; above
+    ``severe_torsion_limit`` it grows ``severe_penalty_factor`` times faster
+    still.
+    """
+    if not math.isfinite(torsion_limit) or torsion_limit <= 0:
+        raise ValueError("torsion_limit must be positive")
+    if not math.isfinite(severe_torsion_limit) or severe_torsion_limit <= torsion_limit:
+        raise ValueError("severe_torsion_limit must be greater than torsion_limit")
+    if torsional_penalty_factor < 1:
+        raise ValueError("torsional_penalty_factor must be at least 1")
+    if severe_penalty_factor < torsional_penalty_factor:
+        raise ValueError("severe_penalty_factor must be at least torsional_penalty_factor")
+    if dynamic_story_threshold < 1:
+        raise ValueError("dynamic_story_threshold must be at least 1")
+
+    def torsion_control(context: EvaluationContext) -> ControlResult:
+        resolved_settings = _model_settings(context.etabs, settings)
+        provider = result_provider or collect_drift_results
+        frame, numeric, dynamic_required = _shared_drift_dataset(
+            context,
+            resolved_settings,
+            provider,
+            torsion_limit=torsion_limit,
+            dynamic_story_threshold=dynamic_story_threshold,
+            force_dynamic_for_torsion=force_dynamic_for_torsion,
+        )
+        if numeric is None:
+            return ControlResult(
+                value=severe_torsion_limit + 1.0,
+                limit=torsion_limit,
+                details={"status": "missing_torsion_results"},
+            )
+
+        critical_position = int(numeric["Ratio"].to_numpy(dtype=float).argmax())
+        ratio = float(numeric["Ratio"].iloc[critical_position])
+        if ratio < torsion_limit:
+            effective_value = ratio
+            severity = "regular"
+        elif ratio < severe_torsion_limit:
+            effective_value = torsion_limit + torsional_penalty_factor * (ratio - torsion_limit)
+            severity = "torsional"
+        else:
+            plateau = torsion_limit + torsional_penalty_factor * (severe_torsion_limit - torsion_limit)
+            effective_value = plateau + severe_penalty_factor * (ratio - severe_torsion_limit)
+            severity = "severe"
+
+        return ControlResult(
+            value=effective_value,
+            limit=torsion_limit,
+            details={
+                "story": frame.iloc[critical_position]["Story"] if "Story" in frame else None,
+                "torsion_ratio": ratio,
+                "severity": severity,
+                "dynamic_analysis_required": dynamic_required,
+            },
+        )
+
+    return torsion_control
 
 
 def _joint_shear_structure_type(etabs: Any, settings: Mapping[str, Any]) -> str:

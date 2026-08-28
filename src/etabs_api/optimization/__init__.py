@@ -75,6 +75,7 @@ from .structural_controls import (
 	collect_drift_results,
 	make_drift_control,
 	make_joint_shear_control,
+	make_torsion_control,
 )
 
 __all__ = [
@@ -143,5 +144,6 @@ __all__ = [
 	"make_stacked_column_constraint",
 	"make_drift_control",
 	"make_joint_shear_control",
+	"make_torsion_control",
 	"sos",
 ]

@@ -193,6 +193,7 @@ from etabs_api.optimization import (
     make_stacked_column_constraint,
     make_drift_control,
     make_joint_shear_control,
+    make_torsion_control,
     run_concrete_optimization,
 )
 
@@ -472,6 +473,9 @@ def main() -> None:
                 make_column_pmm_control(PMM_LIMIT),
                 policy="hard",
             ),
+            # Torsion must be evaluated before drift: drift reuses whatever
+            # dataset torsion fetched (including a forced dynamic rerun).
+            ControlSpec("torsion", make_torsion_control(), policy="soft", penalty_weight=2.0),
             ControlSpec("drift", make_drift_control(), policy="hard"),
             ControlSpec("joint_shear", make_joint_shear_control(), policy="hard"),
         ),
@@ -533,7 +537,18 @@ stage and can be added later by a higher-level detailing/quantity callback.
 `7850 kg/m3`. Density affects reported mass; concrete cost remains volume
 multiplied by its strength-specific unit price.
 
-### Drift and joint shear
+### Torsion and drift
+
+`make_torsion_control(settings=None)` scores the maximum `Ratio` from the same
+drift table as a tiered torsional-irregularity control: below `1.2` the
+structure is regular and there is no violation (closer to `1` is simply a
+smaller value); from `1.2` to `1.4` it is torsionally irregular and the
+violation grows `torsional_penalty_factor` (3x by default) faster than the
+raw ratio; above `1.4` it grows `severe_penalty_factor` (10x by default)
+faster still. When the model has more than `dynamic_story_threshold` (3)
+stories and the statically computed ratio already reaches `1.2`, it
+automatically refetches results with `dynamic_analysis_groupbox=True` before
+scoring, and reports this via `details["dynamic_analysis_required"]`.
 
 `make_drift_control(settings=None)` reads the saved GUI settings from ETABS when
 no dictionary is supplied. It creates the period file and follows the saved
@@ -546,6 +561,12 @@ drift table.
 The drift control uses `Max Drift` when the torsion ratio is greater than
 `1.2`; otherwise it uses `Avg Drift`. It compares the selected value with
 `Allowable Drift`. Missing result tables fail both controls.
+
+**Evaluate `torsion` before `drift`** in the `controls` tuple: both share the
+same fetched dataset through `EvaluationContext.cache`, so whichever control
+runs first decides (and, for tall irregular buildings, forces the dynamic
+rerun of) the data the other one scores. Listing torsion first guarantees
+drift is scored against the governing (possibly dynamic) results.
 
 `make_joint_shear_control(limit=1.0, settings=None)` reads the saved GUI
 settings from ETABS when no dictionary is supplied (same as the drift
