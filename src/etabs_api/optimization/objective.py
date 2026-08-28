@@ -186,7 +186,10 @@ def run_concrete_optimization(
     settings: Optional[OptimizationSettings] = None,
     dgbm_settings: Optional[DGBMSettings] = None,
     evaluation_callback: Optional[EvaluationCallback] = None,
+    seed_design: Optional[dict[str, int]] = None,
 ) -> ConcreteOptimizationResult:
+    import numpy as np
+    
     design_space = config.design_space()
     objective = ConcreteObjective(
         config,
@@ -194,6 +197,18 @@ def run_concrete_optimization(
         design_space,
         evaluation_callback=evaluation_callback,
     )
+    
+    # Convert seed_design dictionary to candidate vector if provided
+    seed_candidate = None
+    if seed_design:
+        try:
+            seed_candidate = np.array(
+                [seed_design.get(var.name, 0) for var in design_space.variables],
+                dtype=float,
+            )
+        except Exception:
+            seed_candidate = None
+    
     algorithm = algorithm.upper()
     if algorithm == "SOS":
         if dgbm_settings is not None:
@@ -204,6 +219,7 @@ def run_concrete_optimization(
             design_space.upper_bound,
             settings=settings,
             repair=design_space.repair,
+            seed_candidate=seed_candidate,
         )
     elif algorithm == "DGBM":
         if settings is not None and dgbm_settings is not None:
@@ -216,6 +232,7 @@ def run_concrete_optimization(
             design_space.upper_bound,
             settings=dgbm_settings,
             repair=design_space.repair,
+            seed_candidate=seed_candidate,
         )
     else:
         raise ValueError("algorithm must be 'SOS' or 'DGBM'")

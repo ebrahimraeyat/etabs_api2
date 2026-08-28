@@ -110,6 +110,7 @@ def sos(
     *,
     settings: Optional[OptimizationSettings] = None,
     repair: Optional[Repair] = None,
+    seed_candidate: Optional[Candidate] = None,
 ) -> OptimizationResult:
     """Minimize an objective with Symbiotic Organisms Search.
 
@@ -146,6 +147,13 @@ def sos(
         return prepared, fitness
 
     population = rng.uniform(lower, upper, size=(settings.population_size, lower.size))
+    
+    # Seed the first population member with the provided design if available
+    if seed_candidate is not None:
+        seed_array = np.asarray(seed_candidate, dtype=float)
+        if seed_array.shape == lower.shape:
+            population[0] = seed_array
+    
     fitness: list[FitnessValue] = [FitnessValue(0.0)] * settings.population_size
     for index in range(settings.population_size):
         population[index], fitness[index] = evaluate(population[index])

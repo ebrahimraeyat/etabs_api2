@@ -455,7 +455,7 @@ def main() -> None:
         snapshot = record.as_dict()
         print(
             f"evaluation={len(progress) + 1}, "
-            f"score={snapshot['score']:.3f}, "
+            f"Price={snapshot['Price']:.3f}, "
             f"feasible={snapshot['feasible']}"
         )
         progress.append(snapshot)
@@ -699,7 +699,7 @@ and reuse them from multiple controls.
   evaluation.
 - Use `evaluation_callback` to update a results table from
   `EvaluationRecord.as_dict()`.
-- Use `result.evaluation_records` for the complete scored history and
+- Use `result.evaluation_records` for the complete Priced history and
   `result.best_record` for the selected design.
 - Do not save over the source model. Reapply, verify, and save the best design
   to a new path.
