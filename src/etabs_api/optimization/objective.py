@@ -80,7 +80,7 @@ class EvaluationRecord:
             "objective": self.fitness.objective,
             "soft_penalty": self.fitness.soft_penalty,
             "hard_violation": self.fitness.hard_violation,
-            "score": self.score,
+            "Price": self.score,
             "feasible": self.feasible,
             "controls": self.control_results,
             "control_ratios": dict(self.evaluation.control_ratios),
