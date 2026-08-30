@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import math
+from pathlib import Path
+from time import perf_counter
 from typing import Any, Callable, Literal, Mapping
 
 import pandas as pd
@@ -169,7 +171,12 @@ def _drift_reference_fingerprint(inputs: Mapping[str, Any]) -> tuple[Any, ...]:
 def _model_path(etabs: Any) -> str:
     sap_model = getattr(etabs, "SapModel", None)
     getter = getattr(sap_model, "GetModelFilename", None)
-    return str(getter()) if callable(getter) else ""
+    if not callable(getter):
+        return ""
+    path = Path(str(getter()))
+    if path.suffix.lower() != ".edb":
+        path = path.with_suffix(".EDB")
+    return str(path).casefold()
 
 
 def _prepare_drift_reference(
@@ -344,11 +351,15 @@ class DriftAnalysisLifecycle:
                 list(_reference_dynamic_loadcases(reference)),
                 True,
             )
+            started = perf_counter()
             analysis_result = context.etabs.analyze.run_analysis()
             if analysis_result not in (None, 0):
                 retry_result = context.etabs.analyze.run_analysis()
                 if retry_result not in (None, 0):
                     raise RuntimeError(f"ETABS dynamic drift analysis failed: {retry_result}")
+            timings = context.cache.get("timings")
+            if isinstance(timings, dict):
+                timings["dynamic_analysis"] = perf_counter() - started
 
         drift_settings = dict(resolved_settings)
         drift_settings["dynamic_analysis_groupbox"] = dynamic_requested

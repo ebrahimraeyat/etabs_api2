@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from dataclasses import replace
+from time import perf_counter
 from typing import Any, Callable, Mapping, Optional, Sequence
 
 from .contracts import (
@@ -67,12 +69,28 @@ class ETABSConcreteEvaluator:
         if self.model_units is not None:
             self.etabs.set_current_unit(*self.model_units)
         context = EvaluationContext(etabs=self.etabs, design=design)
+        timings = {
+            "apply_design": 0.0,
+            "prepare_analysis": 0.0,
+            "static_analysis": 0.0,
+            "after_analysis": 0.0,
+            "dynamic_analysis": 0.0,
+            "concrete_design": 0.0,
+            "quantities": 0.0,
+            "controls": 0.0,
+        }
+        context.cache["timings"] = timings
         sap_model = self.etabs.SapModel
         sap_model.SetModelIsLocked(False)
+        started = perf_counter()
         self.apply_design(self.etabs, design)
+        timings["apply_design"] = perf_counter() - started
         if self.prepare_analysis is not None:
+            started = perf_counter()
             self.prepare_analysis(context)
+            timings["prepare_analysis"] = perf_counter() - started
 
+        started = perf_counter()
         delete_result = self.etabs.analyze.delete_results()
         if delete_result not in (None, 0):
             raise RuntimeError(f"ETABS failed to delete previous analysis results: {delete_result}")
@@ -81,24 +99,37 @@ class ETABSConcreteEvaluator:
             retry_result = self.etabs.analyze.run_analysis()
             if retry_result not in (None, 0):
                 raise RuntimeError(f"ETABS analysis failed: {retry_result}")
+        timings["static_analysis"] = perf_counter() - started
         if self.after_analysis is not None:
+            started = perf_counter()
             self.after_analysis(context)
+            timings["after_analysis"] = perf_counter() - started
+        started = perf_counter()
         design_result = sap_model.DesignConcrete.StartDesign()
         if design_result not in (None, 0):
             raise RuntimeError(f"ETABS concrete design failed: {design_result}")
+        timings["concrete_design"] = perf_counter() - started
 
         if self.collect_evaluation is not None:
+            started = perf_counter()
             evaluation = self.collect_evaluation(self.etabs, design)
+            timings["quantities"] = perf_counter() - started
             if not isinstance(evaluation, ConcreteEvaluation):
                 raise TypeError("collect_evaluation must return ConcreteEvaluation")
+            details = dict(evaluation.details)
+            details["timings"] = dict(timings)
+            evaluation = replace(evaluation, details=details)
             if self.progress_callback is not None:
                 self.progress_callback(design, evaluation)
             return evaluation
 
+        started = perf_counter()
         quantities = self.quantity_collector(context)
+        timings["quantities"] = perf_counter() - started
         if not isinstance(quantities, QuantityResult):
             raise TypeError("quantity_collector must return QuantityResult")
         evaluated_controls = {}
+        started = perf_counter()
         for control in self.controls:
             try:
                 result = control.callback(context)
@@ -111,6 +142,9 @@ class ETABSConcreteEvaluator:
                 policy=control.policy,
                 penalty_weight=control.penalty_weight,
             )
+        timings["controls"] = perf_counter() - started
+        details = dict(quantities.details)
+        details["timings"] = dict(timings)
         evaluation = ConcreteEvaluation(
             rebar_quantity=quantities.rebar_quantity,
             concrete_quantity=quantities.concrete_quantity,
@@ -120,7 +154,7 @@ class ETABSConcreteEvaluator:
                 name: control.result.ratio for name, control in evaluated_controls.items()
             },
             controls=evaluated_controls,
-            details=quantities.details,
+            details=details,
         )
         if self.progress_callback is not None:
             self.progress_callback(design, evaluation)

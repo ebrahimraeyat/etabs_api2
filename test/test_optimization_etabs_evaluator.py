@@ -151,7 +151,7 @@ def test_etabs_evaluator_runs_analysis_hooks_with_shared_context():
         after_analysis=after_analysis,
     )
 
-    evaluator({"B1.section": (500, 300)})
+    result = evaluator({"B1.section": (500, 300)})
 
     assert calls == [
         ("units", "N", "mm"),
@@ -164,6 +164,17 @@ def test_etabs_evaluator_runs_analysis_hooks_with_shared_context():
         "start_design",
         "quantities",
     ]
+    assert set(result.details["timings"]) == {
+        "apply_design",
+        "prepare_analysis",
+        "static_analysis",
+        "after_analysis",
+        "dynamic_analysis",
+        "concrete_design",
+        "quantities",
+        "controls",
+    }
+    assert all(duration >= 0 for duration in result.details["timings"].values())
 
 
 @pytest.mark.unit

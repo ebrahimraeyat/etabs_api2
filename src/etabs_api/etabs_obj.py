@@ -632,7 +632,7 @@ class EtabsModel:
         if cols is None:
             cols = ['Story', 'OutputCase', 'Max Drift', 'Avg Drift', 'Label', 'Ratio', 'Item']
         df = self.database.read(table_key, to_dataframe=True, cols=cols)
-        if len(df) == 0:
+        if df is None or len(df) == 0:
             return
         df['Dir'] = df['Item'].str[-1]
         df.drop(columns=['Item'], inplace=True)
