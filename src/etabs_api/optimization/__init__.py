@@ -30,6 +30,11 @@ from .concrete import (
 	ObjectiveWeights,
 	PropertyGroup,
 )
+from .column_reinforcement import (
+	ColumnReinforcementInputs,
+	ColumnReinforcementQuantity,
+	calculate_column_longitudinal_reinforcement,
+)
 from .core import FitnessValue, OptimizationResult, OptimizationSettings, sos
 from .costs import (
 	ETABSMaterialCostCollector,
@@ -113,6 +118,9 @@ __all__ = [
 	"MemberCheckExclusions",
 	"ConcreteMember",
 	"ConcreteMemberGroup",
+	"ColumnReinforcementInputs",
+	"ColumnReinforcementQuantity",
+	"calculate_column_longitudinal_reinforcement",
 		"GroupedConcreteOptimizationConfig",
 		"GroupedDesignSpace",
 	"ConcreteOptimizationConfiguration",
