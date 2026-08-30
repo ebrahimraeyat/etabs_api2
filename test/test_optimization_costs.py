@@ -1,4 +1,5 @@
 from types import SimpleNamespace
+import math
 
 import pandas as pd
 import pytest
@@ -52,6 +53,8 @@ def _context():
                 "height": 500,
                 "concrete_fc": 30,
                 "longitudinal_bar_size": 20,
+                "bars_2dir": 3,
+                "bars_3dir": 3,
             },
         },
     )
@@ -82,13 +85,67 @@ def test_etabs_material_cost_collector_calculates_quantities_and_cost():
 
     result = collector(context)
 
+    beam_rebar_mass = 1500 * 1000 * 1e-9 * 7850
+    column_area = 8 * math.pi * 20 ** 2 / 4
+    column_rebar_mass = column_area * 3000 * 1e-9 * 7850
     assert result.concrete_quantity == pytest.approx(0.9)
     assert result.details["concrete_mass_kg"] == pytest.approx(2160)
-    assert result.rebar_quantity == pytest.approx(58.875)
+    assert result.rebar_quantity == pytest.approx(beam_rebar_mass + column_rebar_mass)
     assert result.details["concrete_cost"] == pytest.approx(90)
-    assert result.details["rebar_cost"] == pytest.approx(164.85)
-    assert result.material_cost == pytest.approx(254.85)
+    assert result.details["rebar_cost"] == pytest.approx(
+        beam_rebar_mass * 2 + column_rebar_mass * 3
+    )
+    assert result.material_cost == pytest.approx(
+        90 + beam_rebar_mass * 2 + column_rebar_mass * 3
+    )
     assert result.design_failures == 0
+    column_details = result.details["member_costs"]["C1"]
+    assert column_details["quantity_basis"] == "specified_column_bars"
+    assert column_details["total_bar_count"] == 8
+    assert column_details["longitudinal_area_mm2"] == pytest.approx(column_area)
+
+
+@pytest.mark.unit
+def test_column_cost_uses_specified_bars_instead_of_identical_pmm_area():
+    sparse_context = _context()
+    dense_context = _context()
+    dense_context.design["C1"]["bars_2dir"] = 4
+    dense_context.design["C1"]["bars_3dir"] = 4
+    collector = ETABSMaterialCostCollector(MaterialCostConfig(
+        concrete_prices={30: 100},
+        default_rebar_price=2,
+    ))
+
+    sparse = collector(sparse_context)
+    dense = collector(dense_context)
+
+    assert sparse_context.etabs.design.get_summary_results_column("C1")["PMMArea"].max() == 2000
+    assert dense_context.etabs.design.get_summary_results_column("C1")["PMMArea"].max() == 2000
+    assert dense.rebar_quantity > sparse.rebar_quantity
+    assert (
+        dense.details["member_costs"]["C1"]["total_bar_count"]
+        > sparse.details["member_costs"]["C1"]["total_bar_count"]
+    )
+
+
+@pytest.mark.unit
+def test_column_cost_applies_next_size_corner_bar_policy():
+    context = _context()
+    collector = ETABSMaterialCostCollector(MaterialCostConfig(
+        concrete_prices={30: 100},
+        default_rebar_price=2,
+        corner_bar_size_catalog=(16, 20, 25),
+        use_next_corner_bar_size=True,
+    ))
+
+    result = collector(context)
+
+    column_details = result.details["member_costs"]["C1"]
+    assert column_details["longitudinal_bar_diameter_mm"] == 20
+    assert column_details["corner_bar_diameter_mm"] == 25
+    assert column_details["longitudinal_area_mm2"] == pytest.approx(
+        4 * math.pi * 25 ** 2 / 4 + 4 * math.pi * 20 ** 2 / 4
+    )
 
 
 @pytest.mark.unit

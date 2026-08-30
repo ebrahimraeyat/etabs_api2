@@ -5,6 +5,10 @@ from typing import Any, Mapping
 
 import numpy as np
 
+from .column_reinforcement import (
+    ColumnReinforcementInputs,
+    calculate_column_longitudinal_reinforcement,
+)
 from .contracts import ControlResult, EvaluationContext, QuantityResult
 
 
@@ -21,6 +25,8 @@ class MaterialCostConfig:
     rebar_prices: Mapping[Any, float] = field(default_factory=dict)
     concrete_density: float = 2400.0
     steel_density: float = 7850.0
+    corner_bar_size_catalog: tuple[float, ...] = ()
+    use_next_corner_bar_size: bool = False
 
     def __post_init__(self) -> None:
         if not self.concrete_prices:
@@ -37,6 +43,10 @@ class MaterialCostConfig:
             raise ValueError("concrete_density must be positive and finite")
         if not _positive_finite(self.steel_density):
             raise ValueError("steel_density must be positive and finite")
+        if self.use_next_corner_bar_size and not self.corner_bar_size_catalog:
+            raise ValueError(
+                "corner_bar_size_catalog is required when use_next_corner_bar_size is enabled"
+            )
 
     def concrete_price(self, strength: float) -> float:
         try:
@@ -109,6 +119,7 @@ class ETABSMaterialCostCollector:
             member_concrete_cost = member_concrete_volume * self.cost_config.concrete_price(
                 properties["concrete_fc"]
             )
+            reinforcement_details = {}
 
             if member_type == "beam":
                 summary = context.etabs.design.get_summary_results_beam(frame_name)
@@ -122,14 +133,33 @@ class ETABSMaterialCostCollector:
                         float(summary["TopArea"].astype(float).max())
                         + float(summary["BotArea"].astype(float).max())
                     )
+                reinforcement_details["quantity_basis"] = "required_design_area"
             elif member_type == "column":
                 summary = context.etabs.design.get_summary_results_column(frame_name)
                 column_summaries[frame_name] = summary
                 if _has_design_error(summary, ("PMMArea", "PMMRatio")):
                     design_failures += 1
-                    longitudinal_area_mm2 = 0.0
-                else:
-                    longitudinal_area_mm2 = float(summary["PMMArea"].astype(float).max())
+                quantity = calculate_column_longitudinal_reinforcement(
+                    ColumnReinforcementInputs(
+                        length_mm=length_mm,
+                        bars_2dir=properties["bars_2dir"],
+                        bars_3dir=properties["bars_3dir"],
+                        longitudinal_bar_diameter_mm=properties["longitudinal_bar_size"],
+                        corner_bar_diameter_mm=properties.get("corner_bar_size"),
+                        bar_size_catalog=self.cost_config.corner_bar_size_catalog,
+                        use_next_corner_bar_size=self.cost_config.use_next_corner_bar_size,
+                        steel_density_kg_m3=self.cost_config.steel_density,
+                    )
+                )
+                longitudinal_area_mm2 = quantity.total_area_mm2
+                reinforcement_details = {
+                    "quantity_basis": "specified_column_bars",
+                    "total_bar_count": quantity.total_bar_count,
+                    "corner_bar_count": quantity.corner_bar_count,
+                    "non_corner_bar_count": quantity.non_corner_bar_count,
+                    "longitudinal_bar_diameter_mm": quantity.longitudinal_bar_diameter_mm,
+                    "corner_bar_diameter_mm": quantity.corner_bar_diameter_mm,
+                }
             else:
                 raise ValueError(f"Unsupported concrete member type {member_type!r}")
 
@@ -149,6 +179,8 @@ class ETABSMaterialCostCollector:
                 "rebar_mass_kg": member_rebar_mass,
                 "concrete_cost": member_concrete_cost,
                 "rebar_cost": member_rebar_cost,
+                "longitudinal_area_mm2": longitudinal_area_mm2,
+                **reinforcement_details,
             }
 
         context.cache["beam_summaries"] = beam_summaries
