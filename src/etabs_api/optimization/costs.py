@@ -97,6 +97,22 @@ class ETABSMaterialCostCollector:
 
     def __init__(self, cost_config: MaterialCostConfig) -> None:
         self.cost_config = cost_config
+        self._member_length_cache: dict[tuple[int, str, str], float] = {}
+
+    def clear_geometry_cache(self) -> None:
+        self._member_length_cache.clear()
+
+    def _member_length(self, etabs: Any, frame_name: str) -> float:
+        sap_model = getattr(etabs, "SapModel", None)
+        model_object = sap_model if sap_model is not None else etabs
+        filename_getter = getattr(sap_model, "GetModelFilename", None)
+        model_path = str(filename_getter()) if callable(filename_getter) else ""
+        cache_key = (id(model_object), model_path, frame_name)
+        if cache_key not in self._member_length_cache:
+            self._member_length_cache[cache_key] = float(
+                etabs.frame_obj.get_length_of_frame(frame_name)
+            )
+        return self._member_length_cache[cache_key]
 
     def __call__(self, context: EvaluationContext) -> QuantityResult:
         beam_summaries = {}
@@ -111,7 +127,7 @@ class ETABSMaterialCostCollector:
 
         for frame_name, properties in context.design.items():
             member_type = properties["member_type"]
-            length_mm = float(context.etabs.frame_obj.get_length_of_frame(frame_name))
+            length_mm = self._member_length(context.etabs, frame_name)
             width_mm = float(properties["width"])
             height_mm = float(properties["height"])
             member_concrete_volume = width_mm * height_mm * length_mm * 1e-9

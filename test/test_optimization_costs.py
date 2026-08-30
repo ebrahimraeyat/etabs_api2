@@ -14,7 +14,11 @@ from etabs_api.optimization import (
 
 
 class FakeFrameObj:
+    def __init__(self):
+        self.length_calls = []
+
     def get_length_of_frame(self, name):
+        self.length_calls.append(name)
         return {"B1": 1000.0, "C1": 3000.0}[name]
 
 
@@ -146,6 +150,27 @@ def test_column_cost_applies_next_size_corner_bar_policy():
     assert column_details["longitudinal_area_mm2"] == pytest.approx(
         4 * math.pi * 25 ** 2 / 4 + 4 * math.pi * 20 ** 2 / 4
     )
+
+
+@pytest.mark.unit
+def test_material_cost_collector_caches_and_invalidates_member_lengths():
+    context = _context()
+    frame_obj = context.etabs.frame_obj
+    collector = ETABSMaterialCostCollector(MaterialCostConfig(
+        concrete_prices={30: 100},
+        default_rebar_price=2,
+    ))
+
+    first = collector(context)
+    second = collector(context)
+
+    assert second.material_cost == pytest.approx(first.material_cost)
+    assert frame_obj.length_calls == ["B1", "C1"]
+
+    collector.clear_geometry_cache()
+    collector(context)
+
+    assert frame_obj.length_calls == ["B1", "C1", "B1", "C1"]
 
 
 @pytest.mark.unit
