@@ -18,7 +18,7 @@ def _context(etabs):
 
 
 @pytest.mark.unit
-def test_drift_control_uses_average_at_threshold_and_maximum_above_it():
+def test_drift_control_uses_maximum_for_all_rows_when_global_static_torsion_is_above_limit():
     frame = pd.DataFrame({
         "Story": ["S1", "S2"],
         "OutputCase": ["EX", "EY"],
@@ -29,14 +29,62 @@ def test_drift_control_uses_average_at_threshold_and_maximum_above_it():
     })
     etabs = SimpleNamespace(get_settings_from_model=lambda: {"no_of_story_x": 5})
 
-    result = make_drift_control(result_provider=lambda model, settings: frame)(
-        _context(etabs)
-    )
+    result = make_drift_control(
+        result_provider=lambda model, settings: frame,
+        torsion_result_provider=lambda model, settings: frame,
+    )(_context(etabs))
 
-    assert result.value == pytest.approx(1.5)
-    assert result.details["story"] == "S2"
+    assert result.value == pytest.approx(2.0)
+    assert result.details["story"] == "S1"
     assert result.details["selected_drift_type"] == "Max Drift"
     assert result.details["torsion_ratio"] == pytest.approx(1.21)
+
+
+@pytest.mark.unit
+def test_drift_control_uses_average_at_exact_torsion_limit():
+    torsion_frame = pd.DataFrame({"Ratio": [1.2]})
+    drift_frame = pd.DataFrame({
+        "Max Drift": [0.02],
+        "Avg Drift": [0.008],
+        "Ratio": [1.5],
+        "Allowable Drift": [0.01],
+    })
+    etabs = SimpleNamespace(get_settings_from_model=lambda: {})
+
+    result = make_drift_control(
+        result_provider=lambda model, settings: drift_frame,
+        torsion_result_provider=lambda model, settings: torsion_frame,
+    )(_context(etabs))
+
+    assert result.value == pytest.approx(0.8)
+    assert result.details["torsion_ratio"] == pytest.approx(1.2)
+    assert result.details["selected_drift_type"] == "Avg Drift"
+
+
+@pytest.mark.unit
+def test_dynamic_drift_results_cannot_reclassify_static_torsion():
+    calls = []
+    torsion_frame = pd.DataFrame({"Ratio": [1.3]})
+
+    def drift_provider(model, settings):
+        calls.append(dict(settings))
+        return pd.DataFrame({
+            "Max Drift": [0.02],
+            "Avg Drift": [0.008],
+            "Ratio": [1.1 if settings.get("dynamic_analysis_groupbox") else 1.3],
+            "Allowable Drift": [0.01],
+        })
+
+    etabs = SimpleNamespace(get_settings_from_model=lambda: {"no_of_story_x": 5})
+    result = make_drift_control(
+        result_provider=drift_provider,
+        torsion_result_provider=lambda model, settings: torsion_frame,
+    )(_context(etabs))
+
+    assert len(calls) == 2
+    assert result.value == pytest.approx(2.0)
+    assert result.details["torsion_ratio"] == pytest.approx(1.3)
+    assert result.details["selected_drift_type"] == "Max Drift"
 
 
 @pytest.mark.unit
@@ -51,8 +99,16 @@ def test_drift_control_prefers_explicit_settings_and_falls_back_to_model_setting
     etabs = SimpleNamespace(get_settings_from_model=lambda: {"source": "model"})
 
     provider = lambda model, settings: calls.append(settings) or frame
-    make_drift_control({"source": "explicit"}, result_provider=provider)(_context(etabs))
-    make_drift_control(result_provider=provider)(_context(etabs))
+    torsion_provider = lambda model, settings: frame
+    make_drift_control(
+        {"source": "explicit"},
+        result_provider=provider,
+        torsion_result_provider=torsion_provider,
+    )(_context(etabs))
+    make_drift_control(
+        result_provider=provider,
+        torsion_result_provider=torsion_provider,
+    )(_context(etabs))
 
     assert calls == [{"source": "explicit"}, {"source": "model"}]
 
@@ -114,9 +170,10 @@ def test_missing_drift_and_joint_shear_results_are_hard_violations():
         create_joint_shear_bcc_file=lambda **kwargs: pd.DataFrame(),
     )
 
-    drift = make_drift_control(result_provider=lambda model, settings: pd.DataFrame())(
-        _context(etabs)
-    )
+    drift = make_drift_control(
+        result_provider=lambda model, settings: pd.DataFrame(),
+        torsion_result_provider=lambda model, settings: pd.DataFrame({"Ratio": [1.0]}),
+    )(_context(etabs))
     joint = make_joint_shear_control()(_context(etabs))
 
     assert drift.passed is False

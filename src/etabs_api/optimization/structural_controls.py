@@ -140,7 +140,7 @@ def _shared_drift_dataset(
     settings: Mapping[str, Any],
     provider: DriftResultProvider,
     *,
-    torsion_limit: float,
+    torsion_assessment: TorsionAssessment,
     dynamic_story_threshold: int,
     force_dynamic_for_torsion: bool,
 ) -> tuple[pd.DataFrame, pd.DataFrame | None, bool]:
@@ -158,9 +158,8 @@ def _shared_drift_dataset(
     validated = _valid_drift_data(frame)
     dynamic_required = bool(settings.get("dynamic_analysis_groupbox", False))
     if validated is not None and force_dynamic_for_torsion and not dynamic_required:
-        _, numeric = validated
         no_story, _, _ = _drift_parameters(settings)
-        if no_story > dynamic_story_threshold and float(numeric["Ratio"].max()) >= torsion_limit:
+        if no_story > dynamic_story_threshold and torsion_assessment.severity != "regular":
             dynamic_settings = dict(settings)
             dynamic_settings["dynamic_analysis_groupbox"] = True
             frame = _drift_frame(provider(context.etabs, dynamic_settings))
@@ -179,6 +178,7 @@ def make_drift_control(
     dynamic_story_threshold: int = 3,
     force_dynamic_for_torsion: bool = True,
     result_provider: DriftResultProvider | None = None,
+    torsion_result_provider: TorsionResultProvider | None = None,
 ):
     """Create a drift control using explicit settings or ETABS model settings.
 
@@ -197,13 +197,30 @@ def make_drift_control(
         raise ValueError("dynamic_story_threshold must be at least 1")
 
     def drift_control(context: EvaluationContext) -> ControlResult:
+        torsion_assessment = context.cache.get("torsion_assessment")
+        if not isinstance(torsion_assessment, TorsionAssessment):
+            torsion_assessment = _assess_static_torsion(
+                context,
+                settings,
+                torsion_result_provider,
+                torsion_limit=torsion_limit,
+                severe_torsion_limit=1.4,
+                torsional_penalty_factor=3.0,
+                severe_penalty_factor=10.0,
+            )
+        if torsion_assessment is None:
+            return ControlResult(
+                value=2.0,
+                limit=1.0,
+                details={"status": "missing_torsion_results"},
+            )
         resolved_settings = _model_settings(context.etabs, settings)
         provider = result_provider or collect_drift_results
         frame, numeric, _ = _shared_drift_dataset(
             context,
             resolved_settings,
             provider,
-            torsion_limit=torsion_limit,
+            torsion_assessment=torsion_assessment,
             dynamic_story_threshold=dynamic_story_threshold,
             force_dynamic_for_torsion=force_dynamic_for_torsion,
         )
@@ -214,8 +231,8 @@ def make_drift_control(
                 details={"status": "missing_drift_results"},
             )
 
-        use_maximum = numeric["Ratio"].gt(float(torsion_limit))
-        selected = numeric["Avg Drift"].where(~use_maximum, numeric["Max Drift"])
+        use_maximum = torsion_assessment.ratio > torsion_limit
+        selected = numeric["Max Drift"] if use_maximum else numeric["Avg Drift"]
         utilization = selected / numeric["Allowable Drift"]
         critical_position = int(utilization.to_numpy(dtype=float).argmax())
         details = {
@@ -223,11 +240,10 @@ def make_drift_control(
             "output_case": (
                 frame.iloc[critical_position]["OutputCase"] if "OutputCase" in frame else None
             ),
-            "torsion_ratio": float(numeric["Ratio"].to_numpy(dtype=float)[critical_position]),
+            "torsion_ratio": torsion_assessment.ratio,
+            "torsion_severity": torsion_assessment.severity,
             "selected_drift": float(selected.to_numpy(dtype=float)[critical_position]),
-            "selected_drift_type": (
-                "Max Drift" if use_maximum.to_numpy(dtype=bool)[critical_position] else "Avg Drift"
-            ),
+            "selected_drift_type": "Max Drift" if use_maximum else "Avg Drift",
             "allowable_drift": float(
                 numeric["Allowable Drift"].to_numpy(dtype=float)[critical_position]
             ),
