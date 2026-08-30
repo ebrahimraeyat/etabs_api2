@@ -23,12 +23,14 @@ def _make_etabs(
     created_beams = []
     created_columns = []
     assigned_sections = []
+    added_rebars = []
 
     def add_concrete(name, fc):
         existing_materials.append(name)
 
     def add_rebar(name, fy, fu):
         existing_materials.append(name)
+        added_rebars.append((name, fy, fu))
 
     def create_concrete_beam(name, concrete, height, width, rebar_mat, tie_mat, cover):
         created_beams.append(
@@ -71,7 +73,12 @@ def _make_etabs(
         create_concrete_column=create_concrete_column,
     )
     sap_model = SimpleNamespace(FrameObj=SimpleNamespace(SetSection=set_section))
-    etabs = SimpleNamespace(material=material, prop_frame=prop_frame, SapModel=sap_model)
+    etabs = SimpleNamespace(
+        material=material,
+        prop_frame=prop_frame,
+        SapModel=sap_model,
+        added_rebars=added_rebars,
+    )
     return etabs, created_beams, created_columns, assigned_sections
 
 
@@ -150,7 +157,7 @@ def test_apply_design_uses_next_corner_bar_size_when_enabled():
 
 
 @pytest.mark.unit
-def test_apply_design_raises_when_no_fu_mapping_for_rebar_fy():
+def test_apply_design_uses_configured_fu_factor_when_mapping_is_missing():
     etabs, *_ = _make_etabs()
     config = AutoCatalogApplyDesignConfig(
         tie_material="Tie", tie_size=10, tie_space=100.0, cover=40.0,
@@ -161,8 +168,9 @@ def test_apply_design_raises_when_no_fu_mapping_for_rebar_fy():
         "B1": {"member_type": "beam", "width": 300.0, "height": 500.0, "concrete_fc": 30.0, "rebar_fy": 400.0},
     }
 
-    with pytest.raises(RuntimeError, match="No fu mapping"):
-        apply_design(etabs, design)
+    apply_design(etabs, design)
+
+    assert etabs.added_rebars == [("AUTO_FY400", 400.0, 500.0)]
 
 
 @pytest.mark.unit
@@ -240,7 +248,9 @@ def test_apply_design_raises_when_set_section_fails():
         (dict(tie_size=0), "tie_size"),
         (dict(tie_space=0), "tie_space"),
         (dict(cover=-1), "cover"),
-        (dict(rebar_fu_by_fy={}), "rebar_fu_by_fy"),
+        (dict(default_fu_factor=1), "default_fu_factor"),
+        (dict(default_fu_factor=float("nan")), "default_fu_factor"),
+        (dict(rebar_fu_by_fy={400: -1}), "rebar_fu_by_fy"),
         (dict(use_next_corner_bar_size=True), "corner_bar_size_catalog"),
     ],
 )

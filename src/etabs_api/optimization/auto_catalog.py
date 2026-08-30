@@ -19,6 +19,7 @@ real ETABS materials/sections, so a catalog built here can drive an actual
 from __future__ import annotations
 
 import json
+import math
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence, Union, cast
@@ -354,7 +355,8 @@ class AutoCatalogApplyDesignConfig:
     tie_size: int
     tie_space: float
     cover: float
-    rebar_fu_by_fy: Mapping[int, int]
+    rebar_fu_by_fy: Mapping[int, int] = field(default_factory=dict)
+    default_fu_factor: float = 1.25
     concrete_name_prefix: str = "AUTO_C"
     rebar_name_prefix: str = "AUTO_FY"
     section_name_prefix: str = "AUTO"
@@ -370,8 +372,11 @@ class AutoCatalogApplyDesignConfig:
             raise ValueError("tie_space must be positive")
         if self.cover < 0:
             raise ValueError("cover cannot be negative")
-        if not self.rebar_fu_by_fy:
-            raise ValueError("rebar_fu_by_fy must define at least one fy -> fu mapping")
+        if not math.isfinite(self.default_fu_factor) or self.default_fu_factor <= 1:
+            raise ValueError("default_fu_factor must be finite and greater than 1")
+        for fy, fu in self.rebar_fu_by_fy.items():
+            if not math.isfinite(fy) or fy <= 0 or not math.isfinite(fu) or fu <= 0:
+                raise ValueError("rebar_fu_by_fy strengths must be positive and finite")
         if self.use_next_corner_bar_size and not self.corner_bar_size_catalog:
             raise ValueError(
                 "corner_bar_size_catalog is required when use_next_corner_bar_size is enabled"
@@ -401,11 +406,7 @@ def _ensure_rebar_material(
     fy = properties["rebar_fy"]
     name = f"{config.rebar_name_prefix}{fy:g}"
     if name not in existing_materials:
-        try:
-            fu = config.rebar_fu_by_fy[int(fy)]
-        except KeyError:
-            # Fallback: estimate fu as 1.25 * fy if mapping not found
-            fu = fy * 1.25
+        fu = config.rebar_fu_by_fy.get(int(fy), fy * config.default_fu_factor)
         etabs.material.add_rebar(name, fy, fu)
         existing_materials.add(name)
     return name
