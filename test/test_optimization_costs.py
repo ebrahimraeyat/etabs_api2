@@ -4,6 +4,7 @@ import math
 import pandas as pd
 import pytest
 
+from etabs_api.design import Design
 from etabs_api.optimization import (
     ETABSMaterialCostCollector,
     EvaluationContext,
@@ -40,8 +41,31 @@ class FakeDesign:
         })
 
 
-def _context():
-    etabs = SimpleNamespace(frame_obj=FakeFrameObj(), design=FakeDesign())
+class FakeBulkDesign(FakeDesign):
+    def __init__(self):
+        self.beam_bulk_calls = []
+        self.column_bulk_calls = []
+        self.individual_calls = []
+
+    def get_summary_results_beams(self, names):
+        self.beam_bulk_calls.append(tuple(names))
+        return {name: super().get_summary_results_beam(name) for name in names}
+
+    def get_summary_results_columns(self, names):
+        self.column_bulk_calls.append(tuple(names))
+        return {name: super().get_summary_results_column(name) for name in names}
+
+    def get_summary_results_beam(self, name):
+        self.individual_calls.append(("beam", name))
+        return super().get_summary_results_beam(name)
+
+    def get_summary_results_column(self, name):
+        self.individual_calls.append(("column", name))
+        return super().get_summary_results_column(name)
+
+
+def _context(design=None):
+    etabs = SimpleNamespace(frame_obj=FakeFrameObj(), design=design or FakeDesign())
     return EvaluationContext(
         etabs=etabs,
         design={
@@ -171,6 +195,63 @@ def test_material_cost_collector_caches_and_invalidates_member_lengths():
     collector(context)
 
     assert frame_obj.length_calls == ["B1", "C1", "B1", "C1"]
+
+
+@pytest.mark.unit
+def test_material_cost_collector_uses_bulk_design_summaries_when_available():
+    design = FakeBulkDesign()
+    context = _context(design)
+    collector = ETABSMaterialCostCollector(MaterialCostConfig(
+        concrete_prices={30: 100},
+        default_rebar_price=2,
+    ))
+
+    result = collector(context)
+
+    assert result.design_failures == 0
+    assert design.beam_bulk_calls == [("B1",)]
+    assert design.column_bulk_calls == [("C1",)]
+    assert design.individual_calls == []
+
+
+@pytest.mark.unit
+def test_design_bulk_summary_readers_normalize_table_aliases():
+    tables = {
+        "Concrete Beam Design Summary": pd.DataFrame({
+            "Unique Name": ["B1", "B2"],
+            "Station": [0.0, 0.0],
+            "Top Area": [1000.0, 900.0],
+            "Bottom Area": [500.0, 450.0],
+        }),
+        "Concrete Column Design Summary": pd.DataFrame({
+            "UniqueName": ["C1", "C2"],
+            "Station": [0.0, 0.0],
+            "PMM Area": [2000.0, 1800.0],
+            "PMM Ratio": [0.9, 0.8],
+        }),
+    }
+
+    class FakeDatabase:
+        def table_name_that_containe_texts(self, texts):
+            member_type = "Beam" if "Beam" in texts[0] else "Column"
+            return f"Concrete {member_type} Design Summary"
+
+        def read(self, table_key, to_dataframe):
+            assert to_dataframe is True
+            return tables[table_key]
+
+    design = Design.__new__(Design)
+    design.etabs = SimpleNamespace(database=FakeDatabase())
+
+    beams = design.get_summary_results_beams(["B1"])
+    columns = design.get_summary_results_columns(["C1"])
+
+    assert set(beams) == {"B1"}
+    assert set(columns) == {"C1"}
+    assert beams["B1"].loc[0, "TopArea"] == pytest.approx(1000)
+    assert beams["B1"].loc[0, "BotArea"] == pytest.approx(500)
+    assert columns["C1"].loc[0, "PMMArea"] == pytest.approx(2000)
+    assert columns["C1"].loc[0, "PMMRatio"] == pytest.approx(0.9)
 
 
 @pytest.mark.unit

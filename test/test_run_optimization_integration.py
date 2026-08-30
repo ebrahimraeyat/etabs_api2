@@ -75,3 +75,32 @@ def test_internal_evaluator_runs_fresh_analysis_and_design():
         "first_project_control": 0.8,
         "second_project_control": 1.1,
     }
+
+
+@pytest.mark.integration
+@open_etabs_file("shayesteh.EDB")
+def test_bulk_concrete_design_summaries_match_individual_results():
+    beams, columns = etabs.frame_obj.get_beams_columns(type_=2)
+    assert beams and columns
+    assert etabs.analyze.run_analysis() in (None, 0)
+    assert etabs.SapModel.DesignConcrete.StartDesign() in (None, 0)
+    beam_name = str(beams[0])
+    column_name = str(columns[0])
+
+    bulk_beams = etabs.design.get_summary_results_beams([beam_name])
+    bulk_columns = etabs.design.get_summary_results_columns([column_name])
+    individual_beam = etabs.design.get_summary_results_beam(beam_name)
+    individual_column = etabs.design.get_summary_results_column(column_name)
+
+    assert bulk_beams is not None and beam_name in bulk_beams
+    assert bulk_columns is not None and column_name in bulk_columns
+    assert float(bulk_beams[beam_name]["TopArea"].astype(float).max()) == pytest.approx(
+        float(individual_beam["TopArea"].astype(float).max()),
+        rel=1e-3,
+        abs=1e-6,
+    )
+    assert float(bulk_columns[column_name]["PMMRatio"].astype(float).max()) == pytest.approx(
+        float(individual_column["PMMRatio"].astype(float).max()),
+        rel=1e-3,
+        abs=1e-3,
+    )

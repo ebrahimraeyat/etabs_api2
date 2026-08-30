@@ -114,7 +114,34 @@ class ETABSMaterialCostCollector:
             )
         return self._member_length_cache[cache_key]
 
+    @staticmethod
+    def _bulk_summaries(design: Any, method_name: str, frame_names: list[str]):
+        if not frame_names:
+            return {}
+        method = getattr(design, method_name, None)
+        if not callable(method):
+            return None
+        return method(frame_names)
+
     def __call__(self, context: EvaluationContext) -> QuantityResult:
+        beam_names = [
+            name for name, properties in context.design.items()
+            if properties["member_type"] == "beam"
+        ]
+        column_names = [
+            name for name, properties in context.design.items()
+            if properties["member_type"] == "column"
+        ]
+        bulk_beams = self._bulk_summaries(
+            context.etabs.design,
+            "get_summary_results_beams",
+            beam_names,
+        )
+        bulk_columns = self._bulk_summaries(
+            context.etabs.design,
+            "get_summary_results_columns",
+            column_names,
+        )
         beam_summaries = {}
         column_summaries = {}
         member_costs = {}
@@ -138,7 +165,9 @@ class ETABSMaterialCostCollector:
             reinforcement_details = {}
 
             if member_type == "beam":
-                summary = context.etabs.design.get_summary_results_beam(frame_name)
+                summary = bulk_beams.get(frame_name) if bulk_beams is not None else None
+                if summary is None:
+                    summary = context.etabs.design.get_summary_results_beam(frame_name)
                 beam_summaries[frame_name] = summary
                 required_columns = ("TopArea", "BotArea")
                 if _has_design_error(summary, required_columns):
@@ -151,7 +180,9 @@ class ETABSMaterialCostCollector:
                     )
                 reinforcement_details["quantity_basis"] = "required_design_area"
             elif member_type == "column":
-                summary = context.etabs.design.get_summary_results_column(frame_name)
+                summary = bulk_columns.get(frame_name) if bulk_columns is not None else None
+                if summary is None:
+                    summary = context.etabs.design.get_summary_results_column(frame_name)
                 column_summaries[frame_name] = summary
                 if _has_design_error(summary, ("PMMArea", "PMMRatio")):
                     design_failures += 1

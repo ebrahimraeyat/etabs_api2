@@ -291,6 +291,81 @@ class Design:
         '''Select or deselect a group for steel frame design.'''
         return self.SapModel.DesignSteel.SetGroup(name, selected) == 0
 
+    @staticmethod
+    def _normalize_bulk_summary(df, frame_names, aliases, required_columns):
+        if not isinstance(df, pd.DataFrame) or df.empty:
+            return None
+        rename = {}
+        for normalized, candidates in aliases.items():
+            source = next((candidate for candidate in candidates if candidate in df.columns), None)
+            if source is not None:
+                rename[source] = normalized
+        normalized = df.rename(columns=rename)
+        if any(column not in normalized for column in required_columns):
+            return None
+        normalized = normalized.copy()
+        for message_column in ("ErrorSummary", "WarningSummary"):
+            if message_column in normalized:
+                normalized[message_column] = normalized[message_column].replace(
+                    {"No Message": "", "None": ""}
+                ).fillna("")
+        normalized["FrameName"] = normalized["FrameName"].astype(str)
+        wanted = {str(name) for name in frame_names}
+        normalized = normalized[normalized["FrameName"].isin(wanted)]
+        return {
+            frame_name: group.reset_index(drop=True)
+            for frame_name, group in normalized.groupby("FrameName", sort=False)
+        }
+
+    def get_summary_results_beams(self, names):
+        '''Read all requested concrete beam summaries with one database-table call.'''
+        table_key = self.etabs.database.table_name_that_containe_texts(
+            ("Concrete Beam Design", "Summary")
+        )
+        if table_key is None:
+            return None
+        df = self.etabs.database.read(table_key, to_dataframe=True)
+        aliases = {
+            "FrameName": ("FrameName", "UniqueName", "Unique Name"),
+            "Location": ("Location", "Station"),
+            "TopCombo": ("TopCombo", "Top Combo", "AsTopCombo"),
+            "TopArea": ("TopArea", "Top Area", "AsTop"),
+            "BotCombo": ("BotCombo", "Bottom Combo", "Bot Combo", "AsBotCombo"),
+            "BotArea": ("BotArea", "Bottom Area", "Bot Area", "AsBot"),
+            "ErrorSummary": ("ErrorSummary", "Error Summary", "Error", "ErrMsg"),
+            "WarningSummary": ("WarningSummary", "Warning Summary", "Warning", "WarnMsg"),
+        }
+        return self._normalize_bulk_summary(
+            df,
+            names,
+            aliases,
+            ("FrameName", "TopArea", "BotArea"),
+        )
+
+    def get_summary_results_columns(self, names):
+        '''Read all requested concrete column summaries with one database-table call.'''
+        table_key = self.etabs.database.table_name_that_containe_texts(
+            ("Concrete Column Design", "Summary")
+        )
+        if table_key is None:
+            return None
+        df = self.etabs.database.read(table_key, to_dataframe=True)
+        aliases = {
+            "FrameName": ("FrameName", "UniqueName", "Unique Name"),
+            "Location": ("Location", "Station"),
+            "PMMCombo": ("PMMCombo", "PMM Combo"),
+            "PMMArea": ("PMMArea", "PMM Area", "As"),
+            "PMMRatio": ("PMMRatio", "PMM Ratio"),
+            "ErrorSummary": ("ErrorSummary", "Error Summary", "Error", "ErrMsg"),
+            "WarningSummary": ("WarningSummary", "Warning Summary", "Warning", "WarnMsg"),
+        }
+        return self._normalize_bulk_summary(
+            df,
+            names,
+            aliases,
+            ("FrameName", "PMMArea", "PMMRatio"),
+        )
+
     def set_auto_select_null(self,
         name: str,
         item_type: int = 0,
