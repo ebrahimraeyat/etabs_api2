@@ -18,6 +18,7 @@ ApplyDesign = Callable[[Any, Mapping[str, Any]], None]
 CollectEvaluation = Callable[[Any, Mapping[str, Any]], ConcreteEvaluation]
 CancellationPredicate = Callable[[], bool]
 ProgressCallback = Callable[[Mapping[str, Any], ConcreteEvaluation], None]
+AnalysisHook = Callable[[EvaluationContext], None]
 
 
 class ETABSConcreteEvaluator:
@@ -39,6 +40,8 @@ class ETABSConcreteEvaluator:
         cancel_requested: Optional[CancellationPredicate] = None,
         progress_callback: Optional[ProgressCallback] = None,
         model_units: Optional[tuple[str, str]] = ("N", "mm"),
+        prepare_analysis: Optional[AnalysisHook] = None,
+        after_analysis: Optional[AnalysisHook] = None,
     ) -> None:
         if (collect_evaluation is None) == (quantity_collector is None):
             raise ValueError(
@@ -55,15 +58,20 @@ class ETABSConcreteEvaluator:
         self.cancel_requested = cancel_requested
         self.progress_callback = progress_callback
         self.model_units = model_units
+        self.prepare_analysis = prepare_analysis
+        self.after_analysis = after_analysis
 
     def __call__(self, design: Mapping[str, Any]) -> ConcreteEvaluation:
         if self.cancel_requested is not None and self.cancel_requested():
             raise OptimizationCancelled("Optimization cancelled before ETABS evaluation")
         if self.model_units is not None:
             self.etabs.set_current_unit(*self.model_units)
+        context = EvaluationContext(etabs=self.etabs, design=design)
         sap_model = self.etabs.SapModel
         sap_model.SetModelIsLocked(False)
         self.apply_design(self.etabs, design)
+        if self.prepare_analysis is not None:
+            self.prepare_analysis(context)
 
         delete_result = self.etabs.analyze.delete_results()
         if delete_result not in (None, 0):
@@ -73,6 +81,8 @@ class ETABSConcreteEvaluator:
             retry_result = self.etabs.analyze.run_analysis()
             if retry_result not in (None, 0):
                 raise RuntimeError(f"ETABS analysis failed: {retry_result}")
+        if self.after_analysis is not None:
+            self.after_analysis(context)
         design_result = sap_model.DesignConcrete.StartDesign()
         if design_result not in (None, 0):
             raise RuntimeError(f"ETABS concrete design failed: {design_result}")
@@ -85,7 +95,6 @@ class ETABSConcreteEvaluator:
                 self.progress_callback(design, evaluation)
             return evaluation
 
-        context = EvaluationContext(etabs=self.etabs, design=design)
         quantities = self.quantity_collector(context)
         if not isinstance(quantities, QuantityResult):
             raise TypeError("quantity_collector must return QuantityResult")

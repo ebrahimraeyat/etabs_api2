@@ -5,6 +5,7 @@ import pandas as pd
 import pytest
 
 from etabs_api.optimization import (
+    DriftAnalysisLifecycle,
     DriftEvaluationSession,
     EvaluationContext,
     collect_drift_results,
@@ -291,6 +292,7 @@ def test_static_torsion_collector_uses_only_static_drift_cases():
             "EY", "EYN", "EYP", "EY2", "EYN2", "EYP2",
         ],
         "only_ecc": False,
+        "run_analysis": True,
     }]
 
 
@@ -382,6 +384,62 @@ class FakeDriftEtabs:
         ]
 
 
+class FakeLifecycleAnalyze:
+    def __init__(self, calls):
+        self.calls = calls
+
+    def change_run_status_of_load_cases(self, loadcases, run_flag):
+        self.calls.append(("run_cases", tuple(loadcases), run_flag))
+
+    def run_analysis(self):
+        self.calls.append("dynamic_analysis")
+        return 0
+
+
+class FakeLifecycleEtabs(FakeDriftEtabs):
+    def __init__(self, torsion_ratio):
+        super().__init__()
+        self.torsion_ratio = torsion_ratio
+        self.analyze = FakeLifecycleAnalyze(self.calls)
+
+    def get_settings_from_model(self):
+        return _reference_settings(no_of_story_x=5)
+
+    def get_diaphragm_max_over_avg_drifts(
+        self,
+        loadcases,
+        only_ecc,
+        run_analysis,
+    ):
+        self.calls.append(("torsion_results", tuple(loadcases), run_analysis))
+        return pd.DataFrame({
+            "Story": ["S1"],
+            "OutputCase": ["EX"],
+            "Ratio": [self.torsion_ratio],
+            "Dir": ["X"],
+        })
+
+    def get_drifts(
+        self,
+        no_story,
+        cdx,
+        cdy,
+        loadcases,
+        x_loadcases,
+        y_loadcases,
+        run_analysis=True,
+    ):
+        self.calls.append(("current_drifts", tuple(loadcases), run_analysis))
+        return [["S1", "EX", 0.02, 0.008, 1.05, 0.01]], [
+            "Story",
+            "OutputCase",
+            "Max Drift",
+            "Avg Drift",
+            "Ratio",
+            "Allowable Drift",
+        ]
+
+
 @pytest.mark.unit
 @pytest.mark.parametrize(
     ("dynamic", "expected_loadcases"),
@@ -446,6 +504,38 @@ def _reference_settings(**changes):
     }
     settings.update(changes)
     return settings
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("torsion_ratio", "expected_dynamic_runs", "expected_drift_type"),
+    ((1.1, 0, "Avg Drift"), (1.2, 0, "Avg Drift"), (1.3, 1, "Max Drift")),
+)
+def test_drift_lifecycle_uses_current_results_and_only_runs_dynamic_when_required(
+    torsion_ratio,
+    expected_dynamic_runs,
+    expected_drift_type,
+):
+    etabs = FakeLifecycleEtabs(torsion_ratio)
+    settings = _reference_settings(no_of_story_x=5)
+    session = DriftEvaluationSession(period_mode="reuse_initial")
+    session.prepare(etabs, settings)
+    etabs.calls.clear()
+    lifecycle = DriftAnalysisLifecycle(session=session, settings=settings)
+    context = _context(etabs)
+
+    lifecycle.prepare_analysis(context)
+    lifecycle.after_analysis(context)
+    torsion = make_torsion_control()(context)
+    drift = make_drift_control()(context)
+
+    assert etabs.calls.count("dynamic_analysis") == expected_dynamic_runs
+    assert ("torsion_results", ("EX", "EXN", "EXP", "EY", "EYN", "EYP"), False) in etabs.calls
+    drift_reads = [call for call in etabs.calls if call[0] == "current_drifts"]
+    assert len(drift_reads) == 1
+    assert drift_reads[0][2] is False
+    assert torsion.details["torsion_ratio"] == pytest.approx(torsion_ratio)
+    assert drift.details["selected_drift_type"] == expected_drift_type
 
 
 @pytest.mark.unit

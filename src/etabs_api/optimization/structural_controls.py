@@ -69,6 +69,14 @@ class DriftEvaluationSession:
         context: EvaluationContext,
         settings: Mapping[str, Any],
     ) -> pd.DataFrame:
+        reference = self.reference_for(context, settings)
+        return _collect_drift_results_from_reference(context.etabs, settings, reference)
+
+    def reference_for(
+        self,
+        context: EvaluationContext,
+        settings: Mapping[str, Any],
+    ) -> DriftReference:
         if self.period_mode == "reuse_initial":
             reference = self._reference
             if reference is None:
@@ -83,7 +91,7 @@ class DriftEvaluationSession:
             if not isinstance(reference, DriftReference):
                 reference = self.prepare(context.etabs, settings)
                 context.cache[cache_key] = reference
-        return _collect_drift_results_from_reference(context.etabs, settings, reference)
+        return reference
 
 
 def _model_settings(etabs: Any, settings: Mapping[str, Any] | None) -> dict[str, Any]:
@@ -200,6 +208,9 @@ def _collect_drift_results_from_reference(
     etabs: Any,
     settings: Mapping[str, Any],
     reference: DriftReference,
+    *,
+    run_analysis: bool = True,
+    scale_response_spectrums: bool = True,
 ) -> pd.DataFrame:
     dynamic = bool(settings.get("dynamic_analysis_groupbox", False))
     if dynamic:
@@ -219,8 +230,9 @@ def _collect_drift_results_from_reference(
     if not loadcases:
         raise ValueError("No drift load cases are defined in the ETABS model settings")
 
-    etabs.unlock_model()
-    if dynamic and x_loadcases and y_loadcases:
+    if run_analysis:
+        etabs.unlock_model()
+    if dynamic and x_loadcases and y_loadcases and scale_response_spectrums:
         etabs.scale_response_spectrums(
             reference.ex_name,
             reference.ey_name,
@@ -229,7 +241,7 @@ def _collect_drift_results_from_reference(
             reference.x_scale,
             reference.y_scale,
         )
-    result = etabs.get_drifts(
+    arguments = (
         reference.no_story,
         reference.cdx,
         reference.cdy,
@@ -237,6 +249,10 @@ def _collect_drift_results_from_reference(
         x_loadcases,
         y_loadcases,
     )
+    if run_analysis:
+        result = etabs.get_drifts(*arguments)
+    else:
+        result = etabs.get_drifts(*arguments, run_analysis=False)
     if result is None or result[0] is None or result[1] is None:
         return pd.DataFrame()
     return pd.DataFrame(result[0], columns=result[1])
@@ -248,7 +264,12 @@ def collect_drift_results(etabs: Any, settings: Mapping[str, Any]) -> pd.DataFra
     return _collect_drift_results_from_reference(etabs, settings, reference)
 
 
-def collect_static_torsion_results(etabs: Any, settings: Mapping[str, Any]) -> pd.DataFrame:
+def collect_static_torsion_results(
+    etabs: Any,
+    settings: Mapping[str, Any],
+    *,
+    run_analysis: bool = True,
+) -> pd.DataFrame:
     """Return diaphragm max-over-average drift ratios for static seismic cases."""
     x_loadcases, y_loadcases = _static_drift_loadcases(etabs, settings)
     loadcases = x_loadcases + y_loadcases
@@ -257,8 +278,106 @@ def collect_static_torsion_results(etabs: Any, settings: Mapping[str, Any]) -> p
     result = etabs.get_diaphragm_max_over_avg_drifts(
         loadcases=loadcases,
         only_ecc=False,
+        run_analysis=run_analysis,
     )
     return result.copy() if isinstance(result, pd.DataFrame) else pd.DataFrame()
+
+
+@dataclass
+class DriftAnalysisLifecycle:
+    session: DriftEvaluationSession
+    settings: Mapping[str, Any] | None = None
+    torsion_limit: float = 1.2
+    severe_torsion_limit: float = 1.4
+    torsional_penalty_factor: float = 3.0
+    severe_penalty_factor: float = 10.0
+    dynamic_story_threshold: int = 3
+
+    def __post_init__(self) -> None:
+        if self.torsion_limit <= 1:
+            raise ValueError("torsion_limit must be greater than 1")
+        if self.severe_torsion_limit <= self.torsion_limit:
+            raise ValueError("severe_torsion_limit must be greater than torsion_limit")
+        if self.dynamic_story_threshold < 1:
+            raise ValueError("dynamic_story_threshold must be at least 1")
+
+    def prepare_analysis(self, context: EvaluationContext) -> None:
+        resolved_settings = _model_settings(context.etabs, self.settings)
+        reference = self.session.reference_for(context, resolved_settings)
+        context.cache["drift_lifecycle_settings"] = resolved_settings
+        context.cache["drift_reference"] = reference
+        loadcases = set(reference.static_x_loadcases + reference.static_y_loadcases)
+        if resolved_settings.get("dynamic_analysis_groupbox", False):
+            loadcases.update(_reference_dynamic_loadcases(reference))
+        context.etabs.analyze.change_run_status_of_load_cases(sorted(loadcases), True)
+
+    def after_analysis(self, context: EvaluationContext) -> None:
+        resolved_settings = context.cache.get("drift_lifecycle_settings")
+        reference = context.cache.get("drift_reference")
+        if not isinstance(resolved_settings, Mapping) or not isinstance(reference, DriftReference):
+            raise RuntimeError("prepare_analysis must run before after_analysis")
+
+        static_frame = collect_static_torsion_results(
+            context.etabs,
+            resolved_settings,
+            run_analysis=False,
+        )
+        assessment = _assess_static_torsion(
+            context,
+            resolved_settings,
+            lambda etabs, settings: static_frame,
+            torsion_limit=self.torsion_limit,
+            severe_torsion_limit=self.severe_torsion_limit,
+            torsional_penalty_factor=self.torsional_penalty_factor,
+            severe_penalty_factor=self.severe_penalty_factor,
+        )
+        dynamic_requested = bool(resolved_settings.get("dynamic_analysis_groupbox", False))
+        if assessment is not None:
+            dynamic_requested = dynamic_requested or (
+                reference.no_story > self.dynamic_story_threshold
+                and assessment.severity != "regular"
+            )
+
+        if dynamic_requested and not resolved_settings.get("dynamic_analysis_groupbox", False):
+            context.etabs.unlock_model()
+            context.etabs.analyze.change_run_status_of_load_cases(
+                list(_reference_dynamic_loadcases(reference)),
+                True,
+            )
+            analysis_result = context.etabs.analyze.run_analysis()
+            if analysis_result not in (None, 0):
+                retry_result = context.etabs.analyze.run_analysis()
+                if retry_result not in (None, 0):
+                    raise RuntimeError(f"ETABS dynamic drift analysis failed: {retry_result}")
+
+        drift_settings = dict(resolved_settings)
+        drift_settings["dynamic_analysis_groupbox"] = dynamic_requested
+        frame = _collect_drift_results_from_reference(
+            context.etabs,
+            drift_settings,
+            reference,
+            run_analysis=False,
+            scale_response_spectrums=False,
+        )
+        validated = _valid_drift_data(frame)
+        result_frame, result_numeric = validated or (frame, None)
+        context.cache["drift_dataset"] = (
+            result_frame,
+            result_numeric,
+            dynamic_requested,
+        )
+        context.cache["dynamic_analysis_required"] = dynamic_requested
+
+
+def _reference_dynamic_loadcases(reference: DriftReference) -> tuple[str, ...]:
+    loadcases = (
+        reference.dynamic_x_loadcases
+        + reference.dynamic_y_loadcases
+        + reference.angular_loadcases
+    )
+    if not loadcases:
+        raise ValueError("No dynamic drift load cases are defined in the ETABS model settings")
+    return tuple(dict.fromkeys(loadcases))
 
 
 def _drift_frame(result: Any) -> pd.DataFrame:

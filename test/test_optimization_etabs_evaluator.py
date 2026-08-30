@@ -125,6 +125,48 @@ def test_etabs_evaluator_runs_structured_controls_with_shared_context():
 
 
 @pytest.mark.unit
+def test_etabs_evaluator_runs_analysis_hooks_with_shared_context():
+    calls = []
+    etabs = FakeEtabs(calls)
+
+    def prepare_analysis(context):
+        context.cache["prepared"] = True
+        calls.append("prepare_analysis")
+
+    def after_analysis(context):
+        assert context.cache["prepared"] is True
+        context.cache["current_results"] = True
+        calls.append("after_analysis")
+
+    def collect_quantities(context):
+        assert context.cache["current_results"] is True
+        calls.append("quantities")
+        return QuantityResult(rebar_quantity=10)
+
+    evaluator = ETABSConcreteEvaluator(
+        etabs,
+        lambda model, design: calls.append("apply"),
+        quantity_collector=collect_quantities,
+        prepare_analysis=prepare_analysis,
+        after_analysis=after_analysis,
+    )
+
+    evaluator({"B1.section": (500, 300)})
+
+    assert calls == [
+        ("units", "N", "mm"),
+        ("locked", False),
+        "apply",
+        "prepare_analysis",
+        "delete_results",
+        "run_analysis",
+        "after_analysis",
+        "start_design",
+        "quantities",
+    ]
+
+
+@pytest.mark.unit
 def test_etabs_evaluator_rejects_duplicate_control_names():
     etabs = FakeEtabs([])
     control = ControlSpec("duplicate", lambda context: ControlResult(1, 1))

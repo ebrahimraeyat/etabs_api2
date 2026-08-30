@@ -618,8 +618,10 @@ class EtabsModel:
                     loadcases=[],
                     only_ecc=True,
                     cols=None,
+                    run_analysis: bool=True,
                     ):
-        self.run_analysis()
+        if run_analysis:
+            self.run_analysis()
         if not loadcases:
             xy_names = self.load_patterns.get_xy_seismic_load_patterns(only_ecc)
             all_load_case_names = self.load_cases.get_load_cases()
@@ -648,6 +650,7 @@ class EtabsModel:
             loadcases=None,
             x_loadcases=None,
             y_loadcases=None,
+            run_analysis: bool=True,
             ):
         if loadcases is None:
             loadcases = self.load_cases.get_seismic_drift_load_cases()
@@ -657,11 +660,12 @@ class EtabsModel:
             x_loadcases = x_cases
         if y_loadcases is None:
             y_loadcases = y_cases
-        self.analyze.change_run_status_of_load_cases(
-            loadcases + x_loadcases + y_loadcases,
-            True,
-            )
-        self.run_analysis()
+        if run_analysis:
+            self.analyze.change_run_status_of_load_cases(
+                loadcases + x_loadcases + y_loadcases,
+                True,
+                )
+            self.run_analysis()
         self.load_cases.select_load_cases(loadcases)
         TableKey = 'Diaphragm Max Over Avg Drifts'
         ret = self.database.read_table(TableKey)
