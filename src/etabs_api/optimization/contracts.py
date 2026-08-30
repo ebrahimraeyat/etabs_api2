@@ -48,12 +48,15 @@ class ControlResult:
     value: float
     limit: float
     details: Mapping[str, Any] = field(default_factory=dict)
+    preference_penalty: float = 0.0
 
     def __post_init__(self) -> None:
         if not np.isfinite(self.value) or not np.isfinite(self.limit):
             raise ValueError("Control value and limit must be finite")
         if self.limit <= 0:
             raise ValueError("Control limit must be positive")
+        if not np.isfinite(self.preference_penalty) or self.preference_penalty < 0:
+            raise ValueError("Control preference_penalty must be finite and non-negative")
 
     @property
     def ratio(self) -> float:
@@ -107,3 +110,7 @@ class EvaluatedControl:
     @property
     def weighted_violation(self) -> float:
         return self.penalty_weight * self.result.violation
+
+    @property
+    def weighted_preference_penalty(self) -> float:
+        return self.penalty_weight * self.result.preference_penalty

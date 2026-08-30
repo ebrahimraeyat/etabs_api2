@@ -63,6 +63,8 @@ class EvaluationRecord:
                 "passed": control.result.passed,
                 "policy": control.policy,
                 "penalty_weight": control.penalty_weight,
+                "preference_penalty": control.result.preference_penalty,
+                "weighted_preference_penalty": control.weighted_preference_penalty,
                 "violation": control.result.violation,
                 "weighted_violation": control.weighted_violation,
                 "details": dict(control.result.details),
@@ -125,6 +127,7 @@ class ConcreteObjective:
         has_hard_controls = False
         if evaluation.controls:
             for control in evaluation.controls.values():
+                soft_violation += control.weighted_preference_penalty
                 if control.policy == "hard":
                     has_hard_controls = True
                     hard_violation += control.weighted_violation

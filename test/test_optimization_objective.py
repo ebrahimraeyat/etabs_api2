@@ -68,6 +68,34 @@ def test_concrete_objective_scores_unknown_structured_control():
 
 
 @pytest.mark.unit
+def test_control_preference_penalty_affects_score_without_failing_hard_control():
+    objective = ConcreteObjective(
+        _config(),
+        lambda design: ConcreteEvaluation(
+            rebar_quantity=100,
+            controls={
+                "preferred_shape": EvaluatedControl(
+                    result=ControlResult(
+                        value=1.0,
+                        limit=1.2,
+                        preference_penalty=0.15,
+                    ),
+                    policy="hard",
+                    penalty_weight=2,
+                ),
+            },
+        ),
+    )
+
+    fitness = objective([0, 0])
+
+    assert isinstance(fitness, FitnessValue)
+    assert fitness.feasible is True
+    assert fitness.soft_penalty == pytest.approx(3000)
+    assert fitness.value == pytest.approx(3100)
+
+
+@pytest.mark.unit
 def test_concrete_objective_uses_explicit_material_cost_when_available():
     objective = ConcreteObjective(
         _config(),
@@ -116,6 +144,8 @@ def test_concrete_objective_separates_hard_violation_from_material_score():
         "passed": False,
         "policy": "hard",
         "penalty_weight": 2,
+        "preference_penalty": 0.0,
+        "weighted_preference_penalty": 0.0,
         "violation": 0.5,
         "weighted_violation": 1.0,
         "details": {},
