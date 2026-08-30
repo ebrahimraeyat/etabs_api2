@@ -147,7 +147,10 @@ result = run_concrete_optimization(config, evaluator, settings=OptimizationSetti
 
 `AutoCatalogApplyDesignConfig` fixes the detailing inputs the catalog does not
 vary: tie material/size/spacing, cover, and the `rebar_fy -> fu` mapping
-needed whenever `add_rebar` must create a new steel grade. Concrete and rebar
+needed whenever `add_rebar` must create a new steel grade. Missing mappings
+use `fu = default_fu_factor * fy` (`default_fu_factor=1.25` by default), which
+is sufficient for the current linear design workflow where `fu` does not
+affect the analysis. Concrete and rebar
 materials (`AUTO_C{fc}`, `AUTO_FY{fy}` by default) and sections
 (`AUTO_B_...`/`AUTO_C_...` by default, one per unique candidate) are created
 once and reused for every later occurrence; override the `*_name_prefix`
@@ -180,6 +183,8 @@ from etabs_api.etabs_obj import EtabsModel
 from etabs_api.optimization import (
     ConcreteMember,
     ControlSpec,
+    DriftAnalysisLifecycle,
+    DriftEvaluationSession,
     ETABSConcreteEvaluator,
     ETABSMaterialCostCollector,
     GroupedConcreteOptimizationConfig,
@@ -231,6 +236,8 @@ MATERIAL_COSTS = MaterialCostConfig(
     rebar_prices={20: 1.0, 25: 1.0},
     concrete_density=2400.0,
     steel_density=7850.0,
+    corner_bar_size_catalog=BAR_SIZE_CHOICES,
+    use_next_corner_bar_size=USE_NEXT_CORNER_BAR_SIZE,
 )
 
 
@@ -451,12 +458,19 @@ def main() -> None:
     beam_names = _configured_frame_names(etabs, BEAM_NAMES, BEAM_LABELS)
     column_names = _configured_frame_names(etabs, COLUMN_NAMES, COLUMN_LABELS)
     config = build_config(etabs, beam_names, column_names)
+    drift_settings = dict(etabs.get_settings_from_model())
+    drift_session = DriftEvaluationSession(period_mode="reuse_initial")
+    drift_session.prepare(etabs, drift_settings)
+    drift_lifecycle = DriftAnalysisLifecycle(
+        session=drift_session,
+        settings=drift_settings,
+    )
 
     def report_progress(record) -> None:
         snapshot = record.as_dict()
         print(
             f"evaluation={len(progress) + 1}, "
-            f"Price={snapshot['Price']:.3f}, "
+            f"score={snapshot['score']:.3f}, "
             f"feasible={snapshot['feasible']}"
         )
         progress.append(snapshot)
@@ -473,13 +487,25 @@ def main() -> None:
                 make_column_pmm_control(PMM_LIMIT),
                 policy="hard",
             ),
-            # Torsion must be evaluated before drift: drift reuses whatever
-            # dataset torsion fetched (including a forced dynamic rerun).
-            ControlSpec("torsion", make_torsion_control(), policy="soft", penalty_weight=2.0),
-            ControlSpec("drift", make_drift_control(), policy="hard"),
+            ControlSpec(
+                "torsion",
+                make_torsion_control(drift_settings),
+                policy="soft",
+                penalty_weight=2.0,
+            ),
+            ControlSpec(
+                "drift",
+                make_drift_control(
+                    drift_settings,
+                    evaluation_session=drift_session,
+                ),
+                policy="hard",
+            ),
             ControlSpec("joint_shear", make_joint_shear_control(), policy="hard"),
         ),
         cancel_requested=lambda: cancel_requested,
+        prepare_analysis=drift_lifecycle.prepare_analysis,
+        after_analysis=drift_lifecycle.after_analysis,
     )
 
     # Start with a small smoke run. Increase population_size and max_iterations only
@@ -524,11 +550,21 @@ kg, concrete in m3, concrete mass in kg, and cost in the project currency.
 Concrete prices are per m3 and reinforcement prices are per kg.
 
 Concrete volume is calculated from each decoded member's width, height, and
-ETABS object length. Required longitudinal reinforcement uses the ETABS design
-envelopes: `TopArea + BotArea` for beams and `PMMArea` for columns. These areas
-are multiplied by member length and steel density. Shear reinforcement, ties,
-laps, anchorage, waste, and code detailing are intentionally excluded at this
-stage and can be added later by a higher-level detailing/quantity callback.
+ETABS object length. Beam longitudinal reinforcement uses the ETABS design
+envelope `TopArea + BotArea`. Column reinforcement uses the bars actually
+specified by the candidate, not `PMMArea`. For `n2=bars_2dir`,
+`n3=bars_3dir`, longitudinal-bar area `A_l`, and corner-bar area `A_c`:
+
+```text
+non_corner_count = 2 * (n2 - 2) + 2 * (n3 - 2)
+total_count = 4 + non_corner_count
+A_total = 4 * A_c + non_corner_count * A_l
+mass_kg = A_total * length_mm * 1e-9 * steel_density_kg_m3
+```
+
+`PMMArea`, `PMMRatio`, and design messages are still read to validate the
+candidate and run PMM controls. Shear reinforcement, ties, laps, anchorage,
+waste, and code detailing are intentionally excluded at this stage.
 
 `default_rebar_price` provides one common price for all sizes. A value in
 `rebar_prices` overrides it when the decoded member has that exact
@@ -539,34 +575,42 @@ multiplied by its strength-specific unit price.
 
 ### Torsion and drift
 
-`make_torsion_control(settings=None)` scores the maximum `Ratio` from the same
-drift table as a tiered torsional-irregularity control: below `1.2` the
-structure is regular and there is no violation (closer to `1` is simply a
-smaller value); from `1.2` to `1.4` it is torsionally irregular and the
-violation grows `torsional_penalty_factor` (3x by default) faster than the
-raw ratio; above `1.4` it grows `severe_penalty_factor` (10x by default)
-faster still. When the model has more than `dynamic_story_threshold` (3)
-stories and the statically computed ratio already reaches `1.2`, it
-automatically refetches results with `dynamic_analysis_groupbox=True` before
-scoring, and reports this via `details["dynamic_analysis_required"]`.
+`make_torsion_control(settings=None)` always evaluates the global maximum
+diaphragm max/average ratio from **static seismic cases**. Dynamic results
+never reclassify the structure. A raw ratio of exactly `1.2` remains regular
+and passes; `1.2 < ratio <= 1.4` is torsional, and `ratio > 1.4` is severe.
+The raw engineering ratio remains in `ControlResult.value`. A separate
+normalized preference penalty is zero at `1.0`, rises linearly to `1.0` at
+`1.2`, and then rises with the configurable torsional and severe factors.
+Consequently all acceptable designs pass, while values closer to `1.0` rank
+better.
 
 `make_drift_control(settings=None)` reads the saved GUI settings from ETABS when
-no dictionary is supplied. It creates the period file and follows the saved
-static or dynamic mode, load cases, story count, `Cd` values, structure type,
-and response-spectrum scale factors. The GUI can instead pass its settings
-dictionary directly. It can also pass a `result_provider` callback to own the
-period-file and scaling workflow while the optimizer evaluates the returned
-drift table.
+no dictionary is supplied and follows the saved static or dynamic mode, load
+cases, story count, `Cd` values, structure type, and response-spectrum scale
+settings. With no session it preserves the legacy per-call period workflow.
+Pass a `DriftEvaluationSession` for explicit reference reuse, or a
+`result_provider` callback when the GUI owns the entire period and result
+workflow.
 
-The drift control uses `Max Drift` when the torsion ratio is greater than
-`1.2`; otherwise it uses `Avg Drift`. It compares the selected value with
-`Allowable Drift`. Missing result tables fail both controls.
+The **global static torsion assessment** governs the whole drift check:
+`ratio <= 1.2` uses `Avg Drift` for every row; `ratio > 1.2` uses `Max Drift`
+for every row. It compares the selected value with `Allowable Drift`.
+Missing result tables fail both controls.
 
-**Evaluate `torsion` before `drift`** in the `controls` tuple: both share the
-same fetched dataset through `EvaluationContext.cache`, so whichever control
-runs first decides (and, for tall irregular buildings, forces the dynamic
-rerun of) the data the other one scores. Listing torsion first guarantees
-drift is scored against the governing (possibly dynamic) results.
+Evaluate `torsion` before `drift` in the `controls` tuple. A
+`DriftAnalysisLifecycle` reads static torsion immediately after the candidate's
+main analysis. If the building has more than three stories and is torsional,
+it performs one additional dynamic analysis; drift then reads that current
+candidate result without launching another analysis.
+
+`DriftEvaluationSession(period_mode="reuse_initial")` builds T.EDB once from
+the baseline model, before candidate sections are applied, and reuses its
+periods, drift coefficients, case names, and scaling settings for the current
+optimization run. It does **not** reuse candidate analysis results. Use
+`period_mode="per_candidate"` to rebuild the T reference once for each
+candidate when maximum period fidelity is required. Reuse is rejected if the
+model path or relevant settings change.
 
 `make_joint_shear_control(limit=1.0, settings=None)` reads the saved GUI
 settings from ETABS when no dictionary is supplied (same as the drift
@@ -703,8 +747,8 @@ on names such as drift, torsion, joint shear, or PMM:
 
 ```python
 controls=(
-    ControlSpec("project_drift", drift_control, policy="hard"),
     ControlSpec("torsional_irregularity", torsion_control, policy="soft", penalty_weight=2.0),
+    ControlSpec("project_drift", drift_control, policy="hard"),
     ControlSpec("joint_shear", joint_shear_control, policy="hard"),
 )
 ```
@@ -713,6 +757,28 @@ Control callbacks must not modify the model or rerun analysis/design. Read
 expensive ETABS tables in `collect_quantities`, place them in `context.cache`,
 and reuse them from multiple controls.
 
+## Performance behavior
+
+- Every distinct repaired candidate receives a fresh ETABS analysis. Analysis
+    results are never shared between different designs.
+- Equivalent repaired candidates reuse the SOS/DGBM fitness cache.
+- `reuse_initial` eliminates repeated T-file generation; `per_candidate`
+    preserves the previous high-fidelity behavior.
+- Frame lengths, discrete group choices, bounds, ownership lookups, and
+    deterministic repair results are cached because they do not vary within a
+    run.
+- Concrete design summaries are read in two bulk table calls where the ETABS
+    version exposes compatible schemas. Missing tables or fields automatically
+    fall back to the per-member COM methods.
+- `evaluation.details["timings"]` reports `apply_design`, `static_analysis`,
+    optional `dynamic_analysis`, `concrete_design`, quantities, controls, and
+    hook durations. Use these measurements before increasing population size.
+- A raw SOS iteration can propose up to four candidates per organism. Start
+    with a small smoke run, enable `patience`, and use DGBM only after collecting
+    enough representative feasible samples.
+- The live two-candidate regression records exactly one T-reference build and
+    two main analysis calls in `reuse_initial` mode.
+
 ## GUI Integration
 
 - Run ETABS COM work sequentially in one owning thread/process.
@@ -720,7 +786,7 @@ and reuse them from multiple controls.
   evaluation.
 - Use `evaluation_callback` to update a results table from
   `EvaluationRecord.as_dict()`.
-- Use `result.evaluation_records` for the complete Priced history and
+- Use `result.evaluation_records` for the complete scored history and
   `result.best_record` for the selected design.
 - Do not save over the source model. Reapply, verify, and save the best design
   to a new path.
