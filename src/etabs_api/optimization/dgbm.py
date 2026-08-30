@@ -1,11 +1,12 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any, Callable, Optional, Sequence
+from typing import Any, Callable, Optional
 
 import numpy as np
 
 from .core import (
+    BoundValues,
     Candidate,
     FitnessValue,
     Objective,
@@ -15,6 +16,7 @@ from .core import (
     _best_fitness_index,
     _coerce_fitness,
     _validated_bounds,
+    _validated_seed_candidate,
 )
 
 
@@ -88,8 +90,8 @@ def _lightgbm_factory(n_estimators: int) -> Any:
 
 def dgbm(
     objective: Objective,
-    lower_bound: Sequence[float],
-    upper_bound: Sequence[float],
+    lower_bound: BoundValues,
+    upper_bound: BoundValues,
     *,
     settings: Optional[DGBMSettings] = None,
     repair: Optional[Repair] = None,
@@ -162,13 +164,9 @@ def dgbm(
         return model
 
     population = rng.uniform(lower, upper, size=(optimization.population_size, lower.size))
-    
-    # Seed the first population member with the provided design if available
     if seed_candidate is not None:
-        seed_array = np.asarray(seed_candidate, dtype=float)
-        if seed_array.shape == lower.shape:
-            population[0] = seed_array
-    
+        population[0] = _validated_seed_candidate(seed_candidate, lower.shape)
+
     fitness: list[FitnessValue] = [FitnessValue(0.0)] * optimization.population_size
     for index in range(optimization.population_size):
         population[index], fitness[index], _ = evaluate(population[index])

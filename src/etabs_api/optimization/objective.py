@@ -82,6 +82,7 @@ class EvaluationRecord:
             "objective": self.fitness.objective,
             "soft_penalty": self.fitness.soft_penalty,
             "hard_violation": self.fitness.hard_violation,
+            "score": self.score,
             "Price": self.score,
             "feasible": self.feasible,
             "controls": self.control_results,
@@ -91,6 +92,32 @@ class EvaluationRecord:
 
 
 EvaluationCallback = Callable[[EvaluationRecord], None]
+
+
+def _seed_candidate_from_design(
+    design_space: ConcreteDesignSpace,
+    seed_design: Optional[Mapping[str, int]],
+) -> Optional[np.ndarray]:
+    if seed_design is None:
+        return None
+    expected_names = tuple(variable.name for variable in design_space.variables)
+    expected = set(expected_names)
+    provided = set(seed_design)
+    missing = sorted(expected - provided)
+    extra = sorted(provided - expected)
+    if missing or extra:
+        raise ValueError(
+            f"seed_design keys must match design variables; missing={missing}, extra={extra}"
+        )
+    values = []
+    for variable_index, variable_name in enumerate(expected_names):
+        value = seed_design[variable_name]
+        if not isinstance(value, Integral) or isinstance(value, bool):
+            raise TypeError(f"seed_design[{variable_name!r}] must be an integer choice index")
+        if value < 0 or value > int(design_space.upper_bound[variable_index]):
+            raise ValueError(f"seed_design[{variable_name!r}] is outside its choice range")
+        values.append(int(value))
+    return np.asarray(values, dtype=float)
 
 
 class ConcreteObjective:
@@ -189,10 +216,8 @@ def run_concrete_optimization(
     settings: Optional[OptimizationSettings] = None,
     dgbm_settings: Optional[DGBMSettings] = None,
     evaluation_callback: Optional[EvaluationCallback] = None,
-    seed_design: Optional[dict[str, int]] = None,
+    seed_design: Optional[Mapping[str, int]] = None,
 ) -> ConcreteOptimizationResult:
-    import numpy as np
-    
     design_space = config.design_space()
     objective = ConcreteObjective(
         config,
@@ -200,18 +225,8 @@ def run_concrete_optimization(
         design_space,
         evaluation_callback=evaluation_callback,
     )
-    
-    # Convert seed_design dictionary to candidate vector if provided
-    seed_candidate = None
-    if seed_design:
-        try:
-            seed_candidate = np.array(
-                [seed_design.get(var.name, 0) for var in design_space.variables],
-                dtype=float,
-            )
-        except Exception:
-            seed_candidate = None
-    
+    seed_candidate = _seed_candidate_from_design(design_space, seed_design)
+
     algorithm = algorithm.upper()
     if algorithm == "SOS":
         if dgbm_settings is not None:

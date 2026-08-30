@@ -8,6 +8,7 @@ import numpy as np
 
 Candidate = np.ndarray
 Repair = Callable[[Candidate], Candidate]
+BoundValues = Union[Sequence[float], np.ndarray]
 
 
 @dataclass(frozen=True)
@@ -87,8 +88,8 @@ class OptimizationResult:
 
 
 def _validated_bounds(
-    lower_bound: Sequence[float],
-    upper_bound: Sequence[float],
+    lower_bound: BoundValues,
+    upper_bound: BoundValues,
 ) -> tuple[Candidate, Candidate]:
     lower = np.asarray(lower_bound, dtype=float)
     upper = np.asarray(upper_bound, dtype=float)
@@ -103,10 +104,22 @@ def _validated_bounds(
     return lower, upper
 
 
+def _validated_seed_candidate(
+    seed_candidate: Candidate,
+    expected_shape: tuple[int, ...],
+) -> Candidate:
+    seed = np.asarray(seed_candidate, dtype=float)
+    if seed.shape != expected_shape:
+        raise ValueError("seed_candidate must have the same shape as the optimization bounds")
+    if not np.all(np.isfinite(seed)):
+        raise ValueError("seed_candidate must contain only finite values")
+    return seed
+
+
 def sos(
     objective: Objective,
-    lower_bound: Sequence[float],
-    upper_bound: Sequence[float],
+    lower_bound: BoundValues,
+    upper_bound: BoundValues,
     *,
     settings: Optional[OptimizationSettings] = None,
     repair: Optional[Repair] = None,
@@ -147,13 +160,9 @@ def sos(
         return prepared, fitness
 
     population = rng.uniform(lower, upper, size=(settings.population_size, lower.size))
-    
-    # Seed the first population member with the provided design if available
     if seed_candidate is not None:
-        seed_array = np.asarray(seed_candidate, dtype=float)
-        if seed_array.shape == lower.shape:
-            population[0] = seed_array
-    
+        population[0] = _validated_seed_candidate(seed_candidate, lower.shape)
+
     fitness: list[FitnessValue] = [FitnessValue(0.0)] * settings.population_size
     for index in range(settings.population_size):
         population[index], fitness[index] = evaluate(population[index])

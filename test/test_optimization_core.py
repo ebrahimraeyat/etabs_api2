@@ -85,3 +85,21 @@ def test_sos_rejects_invalid_bounds_and_repair_shape():
             settings=OptimizationSettings(population_size=2, max_iterations=1),
             repair=lambda candidate: np.array([0, 1]),
         )
+
+    with pytest.raises(ValueError, match="same shape"):
+        sos(
+            lambda candidate: 0,
+            [0],
+            [1],
+            settings=OptimizationSettings(population_size=2, max_iterations=1),
+            seed_candidate=np.array([0, 1]),
+        )
+
+    with pytest.raises(ValueError, match="finite"):
+        sos(
+            lambda candidate: 0,
+            [0],
+            [1],
+            settings=OptimizationSettings(population_size=2, max_iterations=1),
+            seed_candidate=np.array([np.nan]),
+        )

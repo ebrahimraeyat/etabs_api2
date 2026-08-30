@@ -107,7 +107,9 @@ def test_concrete_objective_uses_explicit_material_cost_when_available():
     )
 
     assert objective([0, 0]) == 345.5
-    assert objective.records[0].as_dict()["material_cost"] == 345.5
+    snapshot = objective.records[0].as_dict()
+    assert snapshot["material_cost"] == 345.5
+    assert snapshot["score"] == snapshot["Price"] == 345.5
 
 
 @pytest.mark.unit
@@ -187,6 +189,63 @@ def test_concrete_optimization_selects_lowest_rebar_feasible_design():
     assert progress_records == result.evaluation_records
     assert result.best_record.design == result.best_design
     assert result.best_record.evaluation is result.best_evaluation
+
+
+@pytest.mark.unit
+def test_concrete_optimization_evaluates_validated_seed_first():
+    evaluated = []
+
+    def evaluator(design):
+        evaluated.append(design)
+        return ConcreteEvaluation(rebar_quantity=design["B1.section"][0])
+
+    run_concrete_optimization(
+        _config(),
+        evaluator,
+        settings=OptimizationSettings(population_size=2, max_iterations=1, seed=4),
+        seed_design={"B1.section": 2, "B1.longitudinal_diameter": 1},
+    )
+
+    assert evaluated[0] == {
+        "B1.section": (600, 400),
+        "B1.longitudinal_diameter": 20,
+    }
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("seed_design", "error_type", "message"),
+    (
+        ({"B1.section": 0}, ValueError, "keys must match"),
+        (
+            {
+                "B1.section": 0,
+                "B1.longitudinal_diameter": 0,
+                "unknown": 0,
+            },
+            ValueError,
+            "keys must match",
+        ),
+        (
+            {"B1.section": 0.5, "B1.longitudinal_diameter": 0},
+            TypeError,
+            "integer choice index",
+        ),
+        (
+            {"B1.section": 3, "B1.longitudinal_diameter": 0},
+            ValueError,
+            "outside its choice range",
+        ),
+    ),
+)
+def test_concrete_optimization_rejects_invalid_seed_design(seed_design, error_type, message):
+    with pytest.raises(error_type, match=message):
+        run_concrete_optimization(
+            _config(),
+            lambda design: ConcreteEvaluation(rebar_quantity=1),
+            settings=OptimizationSettings(population_size=2, max_iterations=1),
+            seed_design=seed_design,
+        )
 
 
 @pytest.mark.unit
