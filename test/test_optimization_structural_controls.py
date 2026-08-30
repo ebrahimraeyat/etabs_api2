@@ -1,9 +1,11 @@
 from types import SimpleNamespace
+from typing import Any
 
 import pandas as pd
 import pytest
 
 from etabs_api.optimization import (
+    DriftEvaluationSession,
     EvaluationContext,
     collect_drift_results,
     collect_static_torsion_results,
@@ -361,6 +363,7 @@ class FakeDriftEtabs:
 
     def get_drift_periods(self, structure_type):
         self.calls.append(("periods", structure_type))
+        return 1.1, 1.2, None
 
     def scale_response_spectrums(self, *args):
         self.calls.append(("scale", args))
@@ -428,3 +431,91 @@ def test_period_file_workflow_keeps_primary_system_cd_values():
 
     drift_call = next(call for call in etabs.calls if isinstance(call, tuple) and call[0] == "drifts")
     assert drift_call[1:4] == (8, 4.5, 5.0)
+
+
+def _reference_settings(**changes):
+    settings = {
+        "dynamic_analysis_groupbox": False,
+        "no_of_story_x": 3,
+        "cdx": 4.5,
+        "cdy": 5.0,
+        "ex_drift_combobox": "EX",
+        "ey_drift_combobox": "EY",
+        "x_scalefactor_combobox": 0.9,
+        "y_scalefactor_combobox": 0.85,
+    }
+    settings.update(changes)
+    return settings
+
+
+@pytest.mark.unit
+def test_reuse_initial_session_builds_t_reference_once_for_multiple_candidates():
+    etabs = FakeDriftEtabs()
+    settings = _reference_settings()
+    session = DriftEvaluationSession(period_mode="reuse_initial")
+    reference = session.prepare(etabs, settings)
+    control = make_drift_control(
+        settings,
+        evaluation_session=session,
+        torsion_result_provider=lambda model, current: pd.DataFrame({"Ratio": [1.1]}),
+    )
+
+    control(_context(etabs))
+    control(_context(etabs))
+
+    assert reference.tx == pytest.approx(1.1)
+    assert reference.ty == pytest.approx(1.2)
+    assert reference.cdx == pytest.approx(4.5)
+    assert sum(call[0] == "periods" for call in etabs.calls if isinstance(call, tuple)) == 1
+    assert sum(call[0] == "drifts" for call in etabs.calls if isinstance(call, tuple)) == 2
+
+
+@pytest.mark.unit
+def test_per_candidate_session_builds_one_t_reference_per_context():
+    etabs = FakeDriftEtabs()
+    settings = _reference_settings()
+    session = DriftEvaluationSession(period_mode="per_candidate")
+    control = make_drift_control(
+        settings,
+        evaluation_session=session,
+        torsion_result_provider=lambda model, current: pd.DataFrame({"Ratio": [1.1]}),
+    )
+
+    first_context = _context(etabs)
+    control(first_context)
+    control(first_context)
+    control(_context(etabs))
+
+    assert sum(call[0] == "periods" for call in etabs.calls if isinstance(call, tuple)) == 2
+    assert sum(call[0] == "drifts" for call in etabs.calls if isinstance(call, tuple)) == 2
+
+
+@pytest.mark.unit
+def test_reuse_initial_session_requires_prepare_and_matching_settings():
+    etabs = FakeDriftEtabs()
+    session = DriftEvaluationSession(period_mode="reuse_initial")
+    control = make_drift_control(
+        _reference_settings(),
+        evaluation_session=session,
+        torsion_result_provider=lambda model, current: pd.DataFrame({"Ratio": [1.1]}),
+    )
+
+    with pytest.raises(RuntimeError, match="prepare"):
+        control(_context(etabs))
+
+    session.prepare(etabs, _reference_settings(cdx=4.0))
+    with pytest.raises(RuntimeError, match="settings changed"):
+        control(_context(etabs))
+
+
+@pytest.mark.unit
+def test_drift_control_rejects_provider_and_session_together():
+    with pytest.raises(ValueError, match="not both"):
+        make_drift_control(
+            result_provider=lambda model, settings: pd.DataFrame(),
+            evaluation_session=DriftEvaluationSession(),
+        )
+
+    invalid_mode: Any = "persistent"
+    with pytest.raises(ValueError, match="period_mode"):
+        DriftEvaluationSession(period_mode=invalid_mode)

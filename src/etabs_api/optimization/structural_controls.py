@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import math
-from typing import Any, Callable, Mapping
+from typing import Any, Callable, Literal, Mapping
 
 import pandas as pd
 
@@ -11,6 +11,7 @@ from .contracts import ControlResult, EvaluationContext
 
 DriftResultProvider = Callable[[Any, Mapping[str, Any]], Any]
 TorsionResultProvider = Callable[[Any, Mapping[str, Any]], Any]
+DriftPeriodMode = Literal["reuse_initial", "per_candidate"]
 
 
 @dataclass(frozen=True)
@@ -21,6 +22,68 @@ class TorsionAssessment:
     story: Any = None
     output_case: Any = None
     direction: Any = None
+
+
+@dataclass(frozen=True)
+class DriftReference:
+    tx: float
+    ty: float
+    no_story: int
+    cdx: float
+    cdy: float
+    structure_type: str
+    static_x_loadcases: tuple[str, ...]
+    static_y_loadcases: tuple[str, ...]
+    dynamic_x_loadcases: tuple[str, ...]
+    dynamic_y_loadcases: tuple[str, ...]
+    angular_loadcases: tuple[str, ...]
+    ex_name: str
+    ey_name: str
+    x_scale: float
+    y_scale: float
+    source_model_path: str
+    settings_fingerprint: tuple[Any, ...]
+
+
+@dataclass
+class DriftEvaluationSession:
+    period_mode: DriftPeriodMode = "reuse_initial"
+    _reference: DriftReference | None = None
+
+    def __post_init__(self) -> None:
+        if self.period_mode not in ("reuse_initial", "per_candidate"):
+            raise ValueError("period_mode must be 'reuse_initial' or 'per_candidate'")
+
+    @property
+    def reference(self) -> DriftReference | None:
+        return self._reference
+
+    def prepare(self, etabs: Any, settings: Mapping[str, Any]) -> DriftReference:
+        reference = _prepare_drift_reference(etabs, settings)
+        if self.period_mode == "reuse_initial":
+            self._reference = reference
+        return reference
+
+    def collect(
+        self,
+        context: EvaluationContext,
+        settings: Mapping[str, Any],
+    ) -> pd.DataFrame:
+        if self.period_mode == "reuse_initial":
+            reference = self._reference
+            if reference is None:
+                raise RuntimeError(
+                    "DriftEvaluationSession.prepare must be called on the baseline model "
+                    "before optimization when period_mode='reuse_initial'"
+                )
+            _validate_drift_reference(context.etabs, settings, reference)
+        else:
+            cache_key = f"drift_reference:{id(self)}"
+            reference = context.cache.get(cache_key)
+            if not isinstance(reference, DriftReference):
+                reference = self.prepare(context.etabs, settings)
+                context.cache[cache_key] = reference
+        return _collect_drift_results_from_reference(context.etabs, settings, reference)
 
 
 def _model_settings(etabs: Any, settings: Mapping[str, Any] | None) -> dict[str, Any]:
@@ -55,45 +118,121 @@ def _dynamic_drift_loadcases(etabs: Any, settings: Mapping[str, Any]) -> tuple[l
     return [name for name in (sx, sxe) if name], [name for name in (sy, sye) if name], []
 
 
-def collect_drift_results(etabs: Any, settings: Mapping[str, Any]) -> pd.DataFrame:
-    """Run the same drift workflow used by the GUI and return its result table."""
+def _drift_reference_inputs(etabs: Any, settings: Mapping[str, Any]) -> dict[str, Any]:
     no_story, cdx, cdy = _drift_parameters(settings)
+    static_x, static_y = _static_drift_loadcases(etabs, settings)
+    dynamic_x, dynamic_y, angular = _dynamic_drift_loadcases(etabs, settings)
+    structure_type = "steel" if settings.get("steel_radiobutton", False) else "concrete"
+    return {
+        "no_story": no_story,
+        "cdx": cdx,
+        "cdy": cdy,
+        "structure_type": structure_type,
+        "static_x_loadcases": tuple(static_x),
+        "static_y_loadcases": tuple(static_y),
+        "dynamic_x_loadcases": tuple(dynamic_x),
+        "dynamic_y_loadcases": tuple(dynamic_y),
+        "angular_loadcases": tuple(angular),
+        "ex_name": str(settings.get("ex_drift_combobox", "")),
+        "ey_name": str(settings.get("ey_drift_combobox", "")),
+        "x_scale": float(settings.get("x_scalefactor_combobox", 1.0)),
+        "y_scale": float(settings.get("y_scalefactor_combobox", 1.0)),
+    }
+
+
+def _drift_reference_fingerprint(inputs: Mapping[str, Any]) -> tuple[Any, ...]:
+    return tuple(inputs[key] for key in (
+        "no_story",
+        "cdx",
+        "cdy",
+        "structure_type",
+        "static_x_loadcases",
+        "static_y_loadcases",
+        "dynamic_x_loadcases",
+        "dynamic_y_loadcases",
+        "angular_loadcases",
+        "ex_name",
+        "ey_name",
+        "x_scale",
+        "y_scale",
+    ))
+
+
+def _model_path(etabs: Any) -> str:
+    sap_model = getattr(etabs, "SapModel", None)
+    getter = getattr(sap_model, "GetModelFilename", None)
+    return str(getter()) if callable(getter) else ""
+
+
+def _prepare_drift_reference(
+    etabs: Any,
+    settings: Mapping[str, Any],
+) -> DriftReference:
+    inputs = _drift_reference_inputs(etabs, settings)
+    source_model_path = _model_path(etabs)
+    etabs.unlock_model()
+    periods = etabs.get_drift_periods(structure_type=inputs["structure_type"])
+    if periods is None or len(periods) < 2:
+        raise RuntimeError("Could not calculate drift periods for the baseline model")
+    return DriftReference(
+        tx=float(periods[0]),
+        ty=float(periods[1]),
+        source_model_path=source_model_path,
+        settings_fingerprint=_drift_reference_fingerprint(inputs),
+        **inputs,
+    )
+
+
+def _validate_drift_reference(
+    etabs: Any,
+    settings: Mapping[str, Any],
+    reference: DriftReference,
+) -> None:
+    current_path = _model_path(etabs)
+    if reference.source_model_path and current_path != reference.source_model_path:
+        raise RuntimeError("The prepared drift reference belongs to a different ETABS model")
+    inputs = _drift_reference_inputs(etabs, settings)
+    if _drift_reference_fingerprint(inputs) != reference.settings_fingerprint:
+        raise RuntimeError("ETABS drift settings changed after the reference was prepared")
+
+
+def _collect_drift_results_from_reference(
+    etabs: Any,
+    settings: Mapping[str, Any],
+    reference: DriftReference,
+) -> pd.DataFrame:
     dynamic = bool(settings.get("dynamic_analysis_groupbox", False))
     if dynamic:
-        x_loadcases, y_loadcases, loadcases = _dynamic_drift_loadcases(etabs, settings)
+        x_loadcases = list(reference.dynamic_x_loadcases)
+        y_loadcases = list(reference.dynamic_y_loadcases)
+        loadcases = list(reference.angular_loadcases)
         if loadcases and not x_loadcases and not y_loadcases:
             raise ValueError(
                 "Angular drift load cases require explicit X/Y direction mapping from the GUI"
             )
     else:
-        x_loadcases, y_loadcases = _static_drift_loadcases(etabs, settings)
+        x_loadcases = list(reference.static_x_loadcases)
+        y_loadcases = list(reference.static_y_loadcases)
         loadcases = []
     if not loadcases:
         loadcases = x_loadcases + y_loadcases
     if not loadcases:
         raise ValueError("No drift load cases are defined in the ETABS model settings")
 
-    structure_type = "steel" if settings.get("steel_radiobutton", False) else "concrete"
     etabs.unlock_model()
-    etabs.get_drift_periods(structure_type=structure_type)
     if dynamic and x_loadcases and y_loadcases:
-        ex_name = settings.get("ex_drift_combobox", "")
-        ey_name = settings.get("ey_drift_combobox", "")
-        x_scale = float(settings.get("x_scalefactor_combobox", 1.0))
-        y_scale = float(settings.get("y_scalefactor_combobox", 1.0))
         etabs.scale_response_spectrums(
-            ex_name,
-            ey_name,
+            reference.ex_name,
+            reference.ey_name,
             x_loadcases,
             y_loadcases,
-            x_scale,
-            y_scale,
+            reference.x_scale,
+            reference.y_scale,
         )
-
     result = etabs.get_drifts(
-        no_story,
-        cdx,
-        cdy,
+        reference.no_story,
+        reference.cdx,
+        reference.cdy,
         loadcases,
         x_loadcases,
         y_loadcases,
@@ -101,6 +240,12 @@ def collect_drift_results(etabs: Any, settings: Mapping[str, Any]) -> pd.DataFra
     if result is None or result[0] is None or result[1] is None:
         return pd.DataFrame()
     return pd.DataFrame(result[0], columns=result[1])
+
+
+def collect_drift_results(etabs: Any, settings: Mapping[str, Any]) -> pd.DataFrame:
+    """Run the same drift workflow used by the GUI and return its result table."""
+    reference = _prepare_drift_reference(etabs, settings)
+    return _collect_drift_results_from_reference(etabs, settings, reference)
 
 
 def collect_static_torsion_results(etabs: Any, settings: Mapping[str, Any]) -> pd.DataFrame:
@@ -179,6 +324,7 @@ def make_drift_control(
     force_dynamic_for_torsion: bool = True,
     result_provider: DriftResultProvider | None = None,
     torsion_result_provider: TorsionResultProvider | None = None,
+    evaluation_session: DriftEvaluationSession | None = None,
 ):
     """Create a drift control using explicit settings or ETABS model settings.
 
@@ -195,6 +341,9 @@ def make_drift_control(
         raise ValueError("torsion_limit must be positive")
     if dynamic_story_threshold < 1:
         raise ValueError("dynamic_story_threshold must be at least 1")
+    if result_provider is not None and evaluation_session is not None:
+        raise ValueError("Provide result_provider or evaluation_session, not both")
+    session = evaluation_session
 
     def drift_control(context: EvaluationContext) -> ControlResult:
         torsion_assessment = context.cache.get("torsion_assessment")
@@ -215,7 +364,15 @@ def make_drift_control(
                 details={"status": "missing_torsion_results"},
             )
         resolved_settings = _model_settings(context.etabs, settings)
-        provider = result_provider or collect_drift_results
+        if session is None:
+            provider = result_provider or collect_drift_results
+        else:
+            active_session: DriftEvaluationSession = session
+
+            def session_provider(etabs: Any, current_settings: Mapping[str, Any]) -> pd.DataFrame:
+                return active_session.collect(context, current_settings)
+
+            provider = session_provider
         frame, numeric, _ = _shared_drift_dataset(
             context,
             resolved_settings,

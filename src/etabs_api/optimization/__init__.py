@@ -72,6 +72,9 @@ from .rebar_sizes import (
 	nearest_standard_bar_size,
 )
 from .structural_controls import (
+	DriftEvaluationSession,
+	DriftPeriodMode,
+	DriftReference,
 	TorsionAssessment,
 	collect_drift_results,
 	collect_static_torsion_results,
@@ -138,6 +141,9 @@ __all__ = [
 	"QuantityResult",
 	"PropertyGroup",
 	"run_concrete_optimization",
+	"DriftEvaluationSession",
+	"DriftPeriodMode",
+	"DriftReference",
 	"TorsionAssessment",
 	"collect_drift_results",
 	"collect_static_torsion_results",
