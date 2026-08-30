@@ -154,6 +154,7 @@ class PropertyGroup:
     properties: Mapping[str, tuple[Any, ...]]
     allowed_combination_parameters: tuple[str, ...] = ()
     allowed_combinations: tuple[tuple[Any, ...], ...] | None = None
+    _choices: tuple[tuple[Any, ...], ...] = field(init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         if not self.name:
@@ -204,19 +205,25 @@ class PropertyGroup:
                         f"Value {value!r} in allowed combinations is not a choice for "
                         f"property {property_name!r}"
                     )
-
-    @property
-    def choices(self) -> tuple[tuple[Any, ...], ...]:
         if self.allowed_combinations:
             parameter_indexes = {
                 property_name: index
                 for index, property_name in enumerate(self.allowed_combination_parameters)
             }
-            return tuple(
-                tuple(combination[parameter_indexes[property_name]] for property_name in self.properties)
+            choices = tuple(
+                tuple(
+                    combination[parameter_indexes[property_name]]
+                    for property_name in self.properties
+                )
                 for combination in self.allowed_combinations
             )
-        return tuple(product(*self.properties.values()))
+        else:
+            choices = tuple(product(*self.properties.values()))
+        object.__setattr__(self, "_choices", choices)
+
+    @property
+    def choices(self) -> tuple[tuple[Any, ...], ...]:
+        return self._choices
 
 
 
@@ -225,6 +232,14 @@ class GroupedDesignSpace:
     members: tuple[ConcreteMember, ...]
     groups: tuple[PropertyGroup, ...]
     conditional_parameters: tuple[ConditionalParameter, ...] = ()
+    _variables: tuple[DiscreteVariable, ...] = field(init=False, repr=False, compare=False)
+    _lower_bound: np.ndarray = field(init=False, repr=False, compare=False)
+    _upper_bound: np.ndarray = field(init=False, repr=False, compare=False)
+    _group_indexes: Mapping[tuple[str, str], int] = field(
+        init=False,
+        repr=False,
+        compare=False,
+    )
 
     def __post_init__(self) -> None:
         member_names = [member.name for member in self.members]
@@ -243,7 +258,8 @@ class GroupedDesignSpace:
 
         members_by_name = {member.name: member for member in self.members}
         owners = {}
-        for group in self.groups:
+        group_indexes = {}
+        for group_index, group in enumerate(self.groups):
             for member_name in group.members:
                 if member_name not in members_by_name:
                     raise ValueError(
@@ -260,24 +276,31 @@ class GroupedDesignSpace:
                             f"by both {owners[ownership_key]!r} and {group.name!r}"
                         )
                     owners[ownership_key] = group.name
+                    group_indexes[ownership_key] = group_index
+        variables = tuple(DiscreteVariable(group.name, group.choices) for group in self.groups)
+        lower_bound = np.zeros(len(self.groups), dtype=float)
+        upper_bound = np.array([len(group.choices) - 1 for group in self.groups], dtype=float)
+        lower_bound.setflags(write=False)
+        upper_bound.setflags(write=False)
+        object.__setattr__(self, "_variables", variables)
+        object.__setattr__(self, "_lower_bound", lower_bound)
+        object.__setattr__(self, "_upper_bound", upper_bound)
+        object.__setattr__(self, "_group_indexes", group_indexes)
 
     @property
     def variables(self) -> tuple[DiscreteVariable, ...]:
-        return tuple(DiscreteVariable(group.name, group.choices) for group in self.groups)
+        return self._variables
 
     @property
     def lower_bound(self) -> np.ndarray:
-        return np.zeros(len(self.groups), dtype=float)
+        return self._lower_bound
 
     @property
     def upper_bound(self) -> np.ndarray:
-        return np.array([len(group.choices) - 1 for group in self.groups], dtype=float)
+        return self._upper_bound
 
     def group_index_for(self, member_name: str, property_name: str) -> Optional[int]:
-        for index, group in enumerate(self.groups):
-            if member_name in group.members and property_name in group.properties:
-                return index
-        return None
+        return self._group_indexes.get((member_name, property_name))
 
     def decode_repaired(self, candidate: CandidateValues) -> dict[str, dict[str, Any]]:
         indexes = np.asarray(candidate, dtype=int)

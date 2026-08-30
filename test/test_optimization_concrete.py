@@ -170,6 +170,26 @@ def test_property_group_uses_cartesian_product_without_allowed_combinations():
         (350, 500),
         (350, 550),
     )
+    assert group.choices is group.choices
+
+
+@pytest.mark.unit
+def test_grouped_design_space_reuses_read_only_cached_metadata():
+    config = GroupedConcreteOptimizationConfig(
+        members=(ConcreteMember("B1", "beam"),),
+        property_groups=(
+            PropertyGroup("beam_width", ("B1",), {"width": (300, 350)}),
+        ),
+    )
+    space = config.design_space()
+
+    assert space.variables is space.variables
+    assert space.lower_bound is space.lower_bound
+    assert space.upper_bound is space.upper_bound
+    assert space.group_index_for("B1", "width") == 0
+    assert space.group_index_for("B1", "height") is None
+    with pytest.raises(ValueError):
+        space.lower_bound[0] = 1
 
 
 @pytest.mark.unit
