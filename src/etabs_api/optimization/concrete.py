@@ -240,6 +240,12 @@ class GroupedDesignSpace:
         repr=False,
         compare=False,
     )
+    _repair_cache: dict[tuple[int, ...], np.ndarray] = field(
+        init=False,
+        repr=False,
+        compare=False,
+        default_factory=dict,
+    )
 
     def __post_init__(self) -> None:
         member_names = [member.name for member in self.members]
@@ -302,6 +308,9 @@ class GroupedDesignSpace:
     def group_index_for(self, member_name: str, property_name: str) -> Optional[int]:
         return self._group_indexes.get((member_name, property_name))
 
+    def clear_repair_cache(self) -> None:
+        self._repair_cache.clear()
+
     def decode_repaired(self, candidate: CandidateValues) -> dict[str, dict[str, Any]]:
         indexes = np.asarray(candidate, dtype=int)
         if indexes.shape != (len(self.groups),):
@@ -327,6 +336,10 @@ class GroupedDesignSpace:
         repaired = np.clip(np.rint(values), self.lower_bound, self.upper_bound)
         if not self.conditional_parameters:
             return repaired
+        input_key = tuple(int(value) for value in repaired)
+        cached = self._repair_cache.get(input_key)
+        if cached is not None:
+            return cached.copy()
 
         seen = set()
         max_passes = max(10, len(self.conditional_parameters) * len(self.groups) * 2)
@@ -364,6 +377,9 @@ class GroupedDesignSpace:
                     )
                 repaired = rounded
             if np.array_equal(repaired, previous):
+                cached_repair = repaired.copy()
+                cached_repair.setflags(write=False)
+                self._repair_cache[input_key] = cached_repair
                 return repaired
         raise ConditionalParameterError("Conditional parameter repairs exceeded the pass limit")
 

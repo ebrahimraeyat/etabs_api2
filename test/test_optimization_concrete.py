@@ -251,6 +251,41 @@ def test_grouped_space_repairs_cross_group_conditional_parameters_before_decode(
 
 
 @pytest.mark.unit
+def test_grouped_space_memoizes_equivalent_conditional_repairs_and_returns_copies():
+    calls = []
+
+    def force_first_choice(space, candidate):
+        calls.append(tuple(candidate))
+        candidate[0] = 0
+        return candidate
+
+    config = GroupedConcreteOptimizationConfig(
+        members=(ConcreteMember("B1", "beam"),),
+        property_groups=(
+            PropertyGroup("beam_width", ("B1",), {"width": (300, 400)}),
+        ),
+        conditional_parameters=(ConditionalParameter("first", force_first_choice),),
+    )
+    space = config.design_space()
+    calls.clear()
+
+    first = space.repair([0.8])
+    first_call_count = len(calls)
+    second = space.repair([0.9])
+    first[0] = 1
+    third = space.repair([0.8])
+
+    assert first_call_count == 2
+    assert len(calls) == first_call_count
+    assert np.array_equal(second, [0])
+    assert np.array_equal(third, [0])
+
+    space.clear_repair_cache()
+    space.repair([0.8])
+    assert len(calls) == first_call_count * 2
+
+
+@pytest.mark.unit
 def test_grouped_space_rejects_duplicate_and_invalid_conditional_repairs():
     members = (ConcreteMember("B1", "beam"),)
     groups = (PropertyGroup("beam_width", ("B1",), {"width": (300, 400)}),)
