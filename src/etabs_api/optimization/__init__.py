@@ -72,7 +72,9 @@ from .rebar_sizes import (
 	nearest_standard_bar_size,
 )
 from .structural_controls import (
+	TorsionAssessment,
 	collect_drift_results,
+	collect_static_torsion_results,
 	make_drift_control,
 	make_joint_shear_control,
 	make_torsion_control,
@@ -136,7 +138,9 @@ __all__ = [
 	"QuantityResult",
 	"PropertyGroup",
 	"run_concrete_optimization",
+	"TorsionAssessment",
 	"collect_drift_results",
+	"collect_static_torsion_results",
 	"design_results_control",
 	"dgbm",
 	"make_column_pmm_control",

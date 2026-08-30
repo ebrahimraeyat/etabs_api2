@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import dataclass
 import math
 from typing import Any, Callable, Mapping
 
@@ -9,6 +10,17 @@ from .contracts import ControlResult, EvaluationContext
 
 
 DriftResultProvider = Callable[[Any, Mapping[str, Any]], Any]
+TorsionResultProvider = Callable[[Any, Mapping[str, Any]], Any]
+
+
+@dataclass(frozen=True)
+class TorsionAssessment:
+    ratio: float
+    severity: str
+    preference_penalty: float
+    story: Any = None
+    output_case: Any = None
+    direction: Any = None
 
 
 def _model_settings(etabs: Any, settings: Mapping[str, Any] | None) -> dict[str, Any]:
@@ -89,6 +101,19 @@ def collect_drift_results(etabs: Any, settings: Mapping[str, Any]) -> pd.DataFra
     if result is None or result[0] is None or result[1] is None:
         return pd.DataFrame()
     return pd.DataFrame(result[0], columns=result[1])
+
+
+def collect_static_torsion_results(etabs: Any, settings: Mapping[str, Any]) -> pd.DataFrame:
+    """Return diaphragm max-over-average drift ratios for static seismic cases."""
+    x_loadcases, y_loadcases = _static_drift_loadcases(etabs, settings)
+    loadcases = x_loadcases + y_loadcases
+    if not loadcases:
+        raise ValueError("No static torsion load cases are defined in the ETABS model settings")
+    result = etabs.get_diaphragm_max_over_avg_drifts(
+        loadcases=loadcases,
+        only_ecc=False,
+    )
+    return result.copy() if isinstance(result, pd.DataFrame) else pd.DataFrame()
 
 
 def _drift_frame(result: Any) -> pd.DataFrame:
@@ -223,80 +248,113 @@ def make_torsion_control(
     severe_torsion_limit: float = 1.4,
     torsional_penalty_factor: float = 3.0,
     severe_penalty_factor: float = 10.0,
-    dynamic_story_threshold: int = 3,
-    force_dynamic_for_torsion: bool = True,
-    result_provider: DriftResultProvider | None = None,
+    result_provider: TorsionResultProvider | None = None,
 ):
-    """Create a torsional-irregularity control from the maximum torsion ratio.
-
-    Evaluate this control *before* ``make_drift_control`` in the ``controls``
-    tuple: drift depends on torsion because a tall (>``dynamic_story_threshold``
-    stories), torsionally irregular building must be rerun with dynamic
-    analysis, and that rerun result is what the drift control must score too
-    (shared through ``EvaluationContext.cache``).
-
-    Below ``torsion_limit`` (1.2 by default) the structure is regular and the
-    control has no violation; the closer the ratio is to 1, the better. From
-    ``torsion_limit`` to ``severe_torsion_limit`` (1.4 by default) the
-    structure is torsionally irregular and the violation grows
-    ``torsional_penalty_factor`` times faster than the ratio itself; above
-    ``severe_torsion_limit`` it grows ``severe_penalty_factor`` times faster
-    still.
-    """
-    if not math.isfinite(torsion_limit) or torsion_limit <= 0:
-        raise ValueError("torsion_limit must be positive")
+    """Create a tiered preference control from the maximum static torsion ratio."""
+    if not math.isfinite(torsion_limit) or torsion_limit <= 1:
+        raise ValueError("torsion_limit must be finite and greater than 1")
     if not math.isfinite(severe_torsion_limit) or severe_torsion_limit <= torsion_limit:
         raise ValueError("severe_torsion_limit must be greater than torsion_limit")
-    if torsional_penalty_factor < 1:
-        raise ValueError("torsional_penalty_factor must be at least 1")
-    if severe_penalty_factor < torsional_penalty_factor:
-        raise ValueError("severe_penalty_factor must be at least torsional_penalty_factor")
-    if dynamic_story_threshold < 1:
-        raise ValueError("dynamic_story_threshold must be at least 1")
+    if not math.isfinite(torsional_penalty_factor) or torsional_penalty_factor < 1:
+        raise ValueError("torsional_penalty_factor must be finite and at least 1")
+    if (
+        not math.isfinite(severe_penalty_factor)
+        or severe_penalty_factor < torsional_penalty_factor
+    ):
+        raise ValueError(
+            "severe_penalty_factor must be finite and at least torsional_penalty_factor"
+        )
 
     def torsion_control(context: EvaluationContext) -> ControlResult:
-        resolved_settings = _model_settings(context.etabs, settings)
-        provider = result_provider or collect_drift_results
-        frame, numeric, dynamic_required = _shared_drift_dataset(
-            context,
-            resolved_settings,
-            provider,
-            torsion_limit=torsion_limit,
-            dynamic_story_threshold=dynamic_story_threshold,
-            force_dynamic_for_torsion=force_dynamic_for_torsion,
-        )
-        if numeric is None:
+        assessment = context.cache.get("torsion_assessment")
+        if not isinstance(assessment, TorsionAssessment):
+            assessment = _assess_static_torsion(
+                context,
+                settings,
+                result_provider,
+                torsion_limit=torsion_limit,
+                severe_torsion_limit=severe_torsion_limit,
+                torsional_penalty_factor=torsional_penalty_factor,
+                severe_penalty_factor=severe_penalty_factor,
+            )
+        if assessment is None:
             return ControlResult(
                 value=severe_torsion_limit + 1.0,
                 limit=torsion_limit,
+                preference_penalty=severe_penalty_factor,
                 details={"status": "missing_torsion_results"},
             )
-
-        critical_position = int(numeric["Ratio"].to_numpy(dtype=float).argmax())
-        ratio = float(numeric["Ratio"].iloc[critical_position])
-        if ratio < torsion_limit:
-            effective_value = ratio
-            severity = "regular"
-        elif ratio < severe_torsion_limit:
-            effective_value = torsion_limit + torsional_penalty_factor * (ratio - torsion_limit)
-            severity = "torsional"
-        else:
-            plateau = torsion_limit + torsional_penalty_factor * (severe_torsion_limit - torsion_limit)
-            effective_value = plateau + severe_penalty_factor * (ratio - severe_torsion_limit)
-            severity = "severe"
-
         return ControlResult(
-            value=effective_value,
+            value=assessment.ratio,
             limit=torsion_limit,
+            preference_penalty=assessment.preference_penalty,
             details={
-                "story": frame.iloc[critical_position]["Story"] if "Story" in frame else None,
-                "torsion_ratio": ratio,
-                "severity": severity,
-                "dynamic_analysis_required": dynamic_required,
+                "story": assessment.story,
+                "output_case": assessment.output_case,
+                "direction": assessment.direction,
+                "torsion_ratio": assessment.ratio,
+                "severity": assessment.severity,
+                "analysis_type": "static",
             },
         )
 
     return torsion_control
+
+
+def _assess_static_torsion(
+    context: EvaluationContext,
+    settings: Mapping[str, Any] | None,
+    result_provider: TorsionResultProvider | None,
+    *,
+    torsion_limit: float,
+    severe_torsion_limit: float,
+    torsional_penalty_factor: float,
+    severe_penalty_factor: float,
+) -> TorsionAssessment | None:
+    resolved_settings = _model_settings(context.etabs, settings)
+    static_settings = dict(resolved_settings)
+    static_settings["dynamic_analysis_groupbox"] = False
+    provider = result_provider or collect_static_torsion_results
+    frame = _drift_frame(provider(context.etabs, static_settings))
+    if frame.empty or "Ratio" not in frame.columns:
+        return None
+    ratios = pd.to_numeric(frame["Ratio"], errors="coerce")
+    if not ratios.notna().any():
+        return None
+    critical_index = ratios.idxmax()
+    ratio = float(ratios.loc[critical_index])
+    regular_span = torsion_limit - 1.0
+    tier_span = severe_torsion_limit - torsion_limit
+    if ratio <= torsion_limit:
+        severity = "regular"
+        preference_penalty = max(0.0, ratio - 1.0) / regular_span
+    elif ratio <= severe_torsion_limit:
+        severity = "torsional"
+        preference_penalty = 1.0 + torsional_penalty_factor * (
+            (ratio - torsion_limit) / tier_span
+        )
+    else:
+        severity = "severe"
+        preference_penalty = 1.0 + torsional_penalty_factor + severe_penalty_factor * (
+            (ratio - severe_torsion_limit) / tier_span
+        )
+    direction = frame.loc[critical_index, "Dir"] if "Dir" in frame else None
+    if direction is None and "Item" in frame:
+        item = str(frame.loc[critical_index, "Item"])
+        direction = item[-1:] or None
+    assessment = TorsionAssessment(
+        ratio=ratio,
+        severity=severity,
+        preference_penalty=float(preference_penalty),
+        story=frame.loc[critical_index, "Story"] if "Story" in frame else None,
+        output_case=(
+            frame.loc[critical_index, "OutputCase"] if "OutputCase" in frame else None
+        ),
+        direction=direction,
+    )
+    context.cache["static_torsion_results"] = frame
+    context.cache["torsion_assessment"] = assessment
+    return assessment
 
 
 def _joint_shear_structure_type(etabs: Any, settings: Mapping[str, Any]) -> str:
