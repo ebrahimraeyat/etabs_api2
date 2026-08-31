@@ -379,6 +379,34 @@ def test_joint_shear_check_high_confined():
     assert r.passed == (ratio_expected <= 1.0)
 
 
+def test_joint_shear_check_uses_beam_specific_fy():
+    inp = fof.JointShearInputs(
+        ductility="intermediate",
+        fc=30.0, fy=400.0,
+        fy_beam_plus=500.0, fy_beam_minus=420.0,
+        b_col=500.0, h_col=500.0, b_col_perp=500.0,
+        h_col_top=3000.0, h_col_bottom=3000.0,
+        b_beam_plus=300.0, h_beam_plus=500.0,
+        d_beam_plus_top=450.0, d_beam_plus_bot=450.0,
+        as_beam_plus_top=1000.0, as_beam_plus_bot=600.0,
+        l_beam_plus=5000.0,
+        b_beam_minus=300.0, h_beam_minus=500.0,
+        d_beam_minus_top=450.0, d_beam_minus_bot=450.0,
+        as_beam_minus_top=800.0, as_beam_minus_bot=1200.0,
+        l_beam_minus=5000.0,
+        transverse_beam_widths_face1=[],
+        transverse_beam_widths_face2=[],
+        column_continuous_override=True,
+        beam_continuous_override=True,
+        confined_override=False,
+    )
+
+    result = fof.joint_shear_check(inp)
+
+    np.testing.assert_allclose(result.t1, 1000.0 * 500.0 + 1200.0 * 420.0)
+    np.testing.assert_allclose(result.t2, 1000.0 * 500.0 + 1200.0 * 420.0)
+
+
 def test_joint_shear_check_alpha_table_override():
     """User supplies a custom alpha table; result must use the overridden values."""
     inp = fof.JointShearInputs(

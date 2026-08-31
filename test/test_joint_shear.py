@@ -67,6 +67,7 @@ def _make_etabs(
     sm.FrameObj.GetDesignOrientation.side_effect = lambda name: (
         1 if name in {c["UniqueName"] for c in columns} else 2,
     )
+    sm.FrameObj.GetLocalAxes.return_value = (0.0,)
 
     # PropFrame.GetMaterial
     sm.PropFrame.GetMaterial.return_value = ("CONC",)
@@ -162,12 +163,18 @@ def simple_cross_frame():
         {"UniqueName": "P2",      "X": 0,     "Y": 0, "Z": 7000},
         {"UniqueName": "BL_END",  "X": -5000, "Y": 0, "Z": 3500},
         {"UniqueName": "BR_END",  "X": 5000,  "Y": 0, "Z": 3500},
+        {"UniqueName": "BL_BASE", "X": -5000, "Y": 0, "Z": 0},
+        {"UniqueName": "BR_BASE", "X": 5000,  "Y": 0, "Z": 0},
     ]
     columns = [
         {"UniqueName": "C1", "Story": "S1", "Label": "C1",
          "UniquePtI": "P0", "UniquePtJ": "P1", "section": "COL500"},
         {"UniqueName": "C1_ABOVE", "Story": "S2", "Label": "C1",
          "UniquePtI": "P1", "UniquePtJ": "P2", "section": "COL500"},
+        {"UniqueName": "C_LEFT", "Story": "S1", "Label": "C_LEFT",
+         "UniquePtI": "BL_BASE", "UniquePtJ": "BL_END", "section": "COL500"},
+        {"UniqueName": "C_RIGHT", "Story": "S1", "Label": "C_RIGHT",
+         "UniquePtI": "BR_BASE", "UniquePtJ": "BR_END", "section": "COL500"},
     ]
     beams = [
         {"UniqueName": "BL", "Story": "S1",
@@ -219,6 +226,21 @@ class TestReadSectionDims:
         assert dims["BM400"].h == 500.0
 
 
+class TestBeamMaterial:
+    def test_reads_fy_from_beam_section(self, simple_cross_frame):
+        simple_cross_frame.SapModel.PropFrame.GetRebarBeam.return_value = ("REBAR500",)
+        simple_cross_frame.SapModel.PropMaterial.GetORebar.return_value = (
+            500.0,
+            600.0,
+            500.0,
+            500.0,
+        )
+        checker = JointShearChecker(simple_cross_frame)
+
+        assert checker._get_beam_fy("BL") == 500.0
+        simple_cross_frame.SapModel.PropFrame.GetRebarColumn.assert_not_called()
+
+
 # ============================================================================
 # Tests: beam classification
 # ============================================================================
@@ -235,8 +257,8 @@ class TestClassifyBeams:
     def _make_pts(self, pts):
         return {name: (x, y, z) for name, (x, y, z) in pts.items()}
 
-    def test_axis3_plus_minus(self):
-        """Beams along X → classified as axis-3 plus/minus."""
+    def test_axis2_plus_minus(self):
+        """Beams along global X → classified as local axis-2 at zero rotation."""
         checker = self._make_checker()
         beam_df = self._make_beam_df([
             {"UniqueName": "BL", "UniquePtI": "JT", "UniquePtJ": "PL"},
@@ -247,17 +269,15 @@ class TestClassifyBeams:
             "PL": (-5000.0, 0.0, 3500.0),
             "PR": (5000.0, 0.0, 3500.0),
         }
-        plus, minus, trans = checker._classify_beams(
-            ["BL", "BR"], beam_df, pts, "JT", axis=3
+        plus, minus, trans_plus, trans_minus = checker._classify_beams(
+            ["BL", "BR"], beam_df, pts, "JT", axis=2
         )
-        # BR goes to +X from joint → plus; BL has i-end at joint, j-end at PR (+X) → plus
-        # BL: from joint to PL = (-5000,0) → angle=180° → minus
         assert "BR" in plus
         assert "BL" in minus
-        assert trans == []
+        assert trans_plus == [] and trans_minus == []
 
-    def test_axis2_plus_minus(self):
-        """Beams along Y → classified as axis-2 plus/minus."""
+    def test_axis3_plus_minus(self):
+        """Beams along global Y → classified as local axis-3 at zero rotation."""
         checker = self._make_checker()
         beam_df = self._make_beam_df([
             {"UniqueName": "BN", "UniquePtI": "JT", "UniquePtJ": "PN"},
@@ -268,12 +288,12 @@ class TestClassifyBeams:
             "PN": (0.0, 5000.0, 3500.0),
             "PS": (0.0, -5000.0, 3500.0),
         }
-        plus, minus, trans = checker._classify_beams(
-            ["BN", "BS"], beam_df, pts, "JT", axis=2
+        plus, minus, trans_plus, trans_minus = checker._classify_beams(
+            ["BN", "BS"], beam_df, pts, "JT", axis=3
         )
         assert "BN" in plus
         assert "BS" in minus
-        assert trans == []
+        assert trans_plus == [] and trans_minus == []
 
     def test_transverse_detection(self):
         """Beams perpendicular to loading direction go to transverse list."""
@@ -285,12 +305,48 @@ class TestClassifyBeams:
             "JT": (0.0, 0.0, 3500.0),
             "PN": (0.0, 5000.0, 3500.0),   # Y-direction
         }
-        # Checking axis-3 (X direction) → Y beam is transverse
-        plus, minus, trans = checker._classify_beams(
-            ["BTN"], beam_df, pts, "JT", axis=3
+        # Checking local axis-2 (X direction) → Y beam is transverse
+        plus, minus, trans_plus, trans_minus = checker._classify_beams(
+            ["BTN"], beam_df, pts, "JT", axis=2
         )
-        assert "BTN" in trans
+        assert "BTN" in trans_plus
+        assert plus == [] and minus == [] and trans_minus == []
+
+    def test_transverse_beams_are_split_between_faces(self):
+        checker = self._make_checker()
+        beam_df = self._make_beam_df([
+            {"UniqueName": "BN", "UniquePtI": "JT", "UniquePtJ": "PN"},
+            {"UniqueName": "BS", "UniquePtI": "JT", "UniquePtJ": "PS"},
+        ])
+        pts = {
+            "JT": (0.0, 0.0, 3500.0),
+            "PN": (0.0, 5000.0, 3500.0),
+            "PS": (0.0, -5000.0, 3500.0),
+        }
+        plus, minus, trans_plus, trans_minus = checker._classify_beams(
+            ["BN", "BS"], beam_df, pts, "JT", axis=2
+        )
         assert plus == [] and minus == []
+        assert trans_plus == ["BN"]
+        assert trans_minus == ["BS"]
+
+    def test_local_axis_rotation_changes_classification(self):
+        checker = self._make_checker()
+        beam_df = self._make_beam_df([
+            {"UniqueName": "BE", "UniquePtI": "JT", "UniquePtJ": "PE"},
+            {"UniqueName": "BW", "UniquePtI": "JT", "UniquePtJ": "PW"},
+        ])
+        pts = {
+            "JT": (0.0, 0.0, 3500.0),
+            "PE": (5000.0, 0.0, 3500.0),
+            "PW": (-5000.0, 0.0, 3500.0),
+        }
+        plus, minus, trans_plus, trans_minus = checker._classify_beams(
+            ["BE", "BW"], beam_df, pts, "JT", axis=3, local2_angle_deg=90.0
+        )
+        assert plus == ["BW"]
+        assert minus == ["BE"]
+        assert trans_plus == [] and trans_minus == []
 
 
 # ============================================================================
@@ -318,7 +374,7 @@ class TestConfinementViaChecker:
 # ============================================================================
 
 class TestBeamClearSpan:
-    def test_span_deducts_half_col_each_side(self):
+    def test_span_deducts_actual_column_depths_at_both_supports(self):
         etabs = MagicMock()
         etabs.set_current_unit.return_value = None
         checker = JointShearChecker(etabs)
@@ -326,10 +382,22 @@ class TestBeamClearSpan:
             {"UniqueName": "B1", "UniquePtI": "P0", "UniquePtJ": "P1"},
         ])
         pts = {"P0": (0.0, 0.0, 3500.0), "P1": (6000.0, 0.0, 3500.0)}
-        col_dims = _SectionDims(name="C", b=500.0, h=500.0)
-        span = checker._beam_clear_span("B1", beam_df, pts, col_dims)
-        # total=6000, deduct one h_col(=500) → clear=5500
-        np.testing.assert_allclose(span, 5500.0, atol=1.0)
+        col_df = pd.DataFrame([
+            {"UniqueName": "C0", "UniquePtI": "P0", "UniquePtJ": "P0"},
+            {"UniqueName": "C1", "UniquePtI": "P1", "UniquePtJ": "P1"},
+        ])
+        section_dims = {
+            "C0_SEC": _SectionDims(name="C0_SEC", b=500.0, h=700.0),
+            "C1_SEC": _SectionDims(name="C1_SEC", b=700.0, h=500.0),
+        }
+        checker.SapModel.FrameObj.GetSection.side_effect = lambda name: (name + "_SEC",)
+
+        span = checker._beam_clear_span(
+            "B1", beam_df, col_df, pts, "P0", section_dims["C0_SEC"], 2, section_dims
+        )
+
+        # total=6000, deduct t2=500 at P0 and t2=700 at P1 → clear=5400
+        np.testing.assert_allclose(span, 5400.0, atol=1.0)
 
 
 # ============================================================================
@@ -361,6 +429,19 @@ class TestColumnHeights:
         # so clear height = 3500 - 0 - 0 = 3500
         h = checker._column_clear_height(col_row, pts, sec_table, beam_df)
         np.testing.assert_allclose(h, 3500.0, atol=1.0)
+
+    def test_non_positive_clear_height_is_rejected(self):
+        checker, _, pts, _ = self._checker_and_data()
+        sec_table = {"BM400": _SectionDims("BM400", 300.0, 400.0)}
+        beam_df = pd.DataFrame([
+            {"UniqueName": "B_TOP", "UniquePtI": "P0", "UniquePtJ": "P1", "section": "BM400"},
+            {"UniqueName": "B_BOT", "UniquePtI": "P0", "UniquePtJ": "P1", "section": "BM400"},
+        ])
+        checker.SapModel.FrameObj.GetSection.return_value = ("BM400",)
+        pts["P1"] = (0.0, 0.0, 200.0)
+        col_row = pd.Series({"UniqueName": "C1", "UniquePtI": "P0", "UniquePtJ": "P1"})
+
+        assert checker._column_clear_height(col_row, pts, sec_table, beam_df) is None
 
 
 # ============================================================================
@@ -396,6 +477,51 @@ class TestFullRun:
         if df.empty:
             pytest.skip("No results generated.")
         assert df["Status"].isin({"OK", "NG"}).all()
+
+    def test_rectangular_column_uses_local_axis_2_depth(self, simple_cross_frame):
+        checker = JointShearChecker(simple_cross_frame, ductility="intermediate")
+        checker._read_all_section_dims = lambda: {
+            "COL500": _SectionDims("COL500", b=400.0, h=600.0),
+            "BM400": _SectionDims("BM400", b=300.0, h=500.0),
+        }
+
+        result = checker.run()
+        major = result[(result["Column"] == "C1") & (result["Direction"] == "Major")]
+
+        # Axis-2 is global X at zero rotation: h=t2=400 and b_e=600.
+        assert major["A_j_cm2"].iloc[0] == pytest.approx(2400.0)
+
+    def test_one_transverse_face_does_not_confine_full_check(self):
+        points = [
+            {"UniqueName": "P0", "X": 0.0, "Y": 0.0, "Z": 0.0},
+            {"UniqueName": "P1", "X": 0.0, "Y": 0.0, "Z": 3500.0},
+            {"UniqueName": "P2", "X": 0.0, "Y": 0.0, "Z": 7000.0},
+            {"UniqueName": "L", "X": -5000.0, "Y": 0.0, "Z": 3500.0},
+            {"UniqueName": "R", "X": 5000.0, "Y": 0.0, "Z": 3500.0},
+            {"UniqueName": "N", "X": 0.0, "Y": 5000.0, "Z": 3500.0},
+            {"UniqueName": "LB", "X": -5000.0, "Y": 0.0, "Z": 0.0},
+            {"UniqueName": "RB", "X": 5000.0, "Y": 0.0, "Z": 0.0},
+            {"UniqueName": "NB", "X": 0.0, "Y": 5000.0, "Z": 0.0},
+        ]
+        columns = [
+            {"UniqueName": "C1", "Story": "S1", "Label": "C1", "UniquePtI": "P0", "UniquePtJ": "P1", "section": "COL500"},
+            {"UniqueName": "C2", "Story": "S2", "Label": "C1", "UniquePtI": "P1", "UniquePtJ": "P2", "section": "COL500"},
+            {"UniqueName": "CL", "Story": "S1", "Label": "CL", "UniquePtI": "LB", "UniquePtJ": "L", "section": "COL500"},
+            {"UniqueName": "CR", "Story": "S1", "Label": "CR", "UniquePtI": "RB", "UniquePtJ": "R", "section": "COL500"},
+            {"UniqueName": "CN", "Story": "S1", "Label": "CN", "UniquePtI": "NB", "UniquePtJ": "N", "section": "COL500"},
+        ]
+        beams = [
+            {"UniqueName": "BL", "Story": "S1", "UniquePtI": "L", "UniquePtJ": "P1", "section": "BM500"},
+            {"UniqueName": "BR", "Story": "S1", "UniquePtI": "P1", "UniquePtJ": "R", "section": "BM500"},
+            {"UniqueName": "BN", "Story": "S1", "UniquePtI": "P1", "UniquePtJ": "N", "section": "BM500"},
+        ]
+        rebars = {name: ((1200.0, 1200.0), (600.0, 600.0)) for name in ("BL", "BR", "BN")}
+        dims = {"COL500": (600.0, 600.0), "BM500": (500.0, 500.0)}
+        result = JointShearChecker(_make_etabs(beams, columns, points, rebars, dims)).run()
+        major = result[(result["Column"] == "C1") & (result["Direction"] == "Major")]
+
+        assert not bool(major["Confined"].iloc[0])
+        assert major["alpha"].iloc[0] == pytest.approx(1.2)
 
 
 # ============================================================================
@@ -466,6 +592,32 @@ class TestEdgeCases:
         checker = JointShearChecker(etabs)
         df = checker.run()
         assert df.empty
+
+    def test_multiple_beams_on_one_face_are_skipped(self):
+        points = [
+            {"UniqueName": "P0", "X": 0.0, "Y": 0.0, "Z": 0.0},
+            {"UniqueName": "P1", "X": 0.0, "Y": 0.0, "Z": 3500.0},
+            {"UniqueName": "P2", "X": 0.0, "Y": 0.0, "Z": 7000.0},
+            {"UniqueName": "L1", "X": -5000.0, "Y": 0.0, "Z": 3500.0},
+            {"UniqueName": "L2", "X": -4000.0, "Y": 0.0, "Z": 3500.0},
+            {"UniqueName": "R1", "X": 5000.0, "Y": 0.0, "Z": 3500.0},
+        ]
+        columns = [
+            {"UniqueName": "C1", "Story": "S1", "Label": "C1",
+             "UniquePtI": "P0", "UniquePtJ": "P1", "section": "COL500"},
+            {"UniqueName": "C2", "Story": "S2", "Label": "C1",
+             "UniquePtI": "P1", "UniquePtJ": "P2", "section": "COL500"},
+        ]
+        beams = [
+            {"UniqueName": "BL1", "Story": "S1", "UniquePtI": "L1", "UniquePtJ": "P1", "section": "BM400"},
+            {"UniqueName": "BL2", "Story": "S1", "UniquePtI": "L2", "UniquePtJ": "P1", "section": "BM400"},
+            {"UniqueName": "BR", "Story": "S1", "UniquePtI": "P1", "UniquePtJ": "R1", "section": "BM400"},
+        ]
+        rebars = {name: ((1200.0, 1200.0), (600.0, 600.0)) for name in ("BL1", "BL2", "BR")}
+        dims = {"COL500": (500.0, 500.0), "BM400": (300.0, 500.0)}
+        checker = JointShearChecker(_make_etabs(beams, columns, points, rebars, dims))
+
+        assert checker.run().empty
 
     def test_different_beam_widths(self, simple_cross_frame):
         """Changing beam widths should alter b_e (≠ default 500)."""

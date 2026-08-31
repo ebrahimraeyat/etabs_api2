@@ -53,6 +53,8 @@ class JointShearInputs:
     # --- Materials ---------------------------------------------------------
     fc: float = 25.0    # MPa – concrete compressive strength
     fy: float = 400.0   # MPa – longitudinal rebar yield strength
+    fy_beam_plus: Optional[float] = None
+    fy_beam_minus: Optional[float] = None
     lambda_: float = 1.0  # 1.0 for normal-weight concrete
 
     # --- Column cross-section (in the loading direction) -------------------
@@ -310,18 +312,20 @@ def joint_shear_check(
 
     # ------------------------------------------------------------------ Step 4: V_u
     # Beam moments (Mn for IMF, Mpr for SMF)
+    fy_beam_plus = inp.fy if inp.fy_beam_plus is None else inp.fy_beam_plus
+    fy_beam_minus = inp.fy if inp.fy_beam_minus is None else inp.fy_beam_minus
     res.mn_plus_top  = get_beam_section_mpr(
         as_=inp.as_beam_plus_top,  d=inp.d_beam_plus_top,
-        fy=inp.fy, fc=inp.fc, width=inp.b_beam_plus, ductility=inp.ductility)
+        fy=fy_beam_plus, fc=inp.fc, width=inp.b_beam_plus, ductility=inp.ductility)
     res.mn_plus_bot  = get_beam_section_mpr(
         as_=inp.as_beam_plus_bot,  d=inp.d_beam_plus_bot,
-        fy=inp.fy, fc=inp.fc, width=inp.b_beam_plus, ductility=inp.ductility)
+        fy=fy_beam_plus, fc=inp.fc, width=inp.b_beam_plus, ductility=inp.ductility)
     res.mn_minus_top = get_beam_section_mpr(
         as_=inp.as_beam_minus_top, d=inp.d_beam_minus_top,
-        fy=inp.fy, fc=inp.fc, width=inp.b_beam_minus, ductility=inp.ductility)
+        fy=fy_beam_minus, fc=inp.fc, width=inp.b_beam_minus, ductility=inp.ductility)
     res.mn_minus_bot = get_beam_section_mpr(
         as_=inp.as_beam_minus_bot, d=inp.d_beam_minus_bot,
-        fy=inp.fy, fc=inp.fc, width=inp.b_beam_minus, ductility=inp.ductility)
+        fy=fy_beam_minus, fc=inp.fc, width=inp.b_beam_minus, ductility=inp.ductility)
 
     # Tension forces T1, T2 (N)
     # get_joint_shear_vu_due_to_beams_mn_or_mpr already applies φ=1.25 for high ductility
@@ -331,7 +335,8 @@ def joint_shear_check(
         axis_minus_as_top=inp.as_beam_minus_top,
         axis_minus_as_bot=inp.as_beam_minus_bot,
         ductility=inp.ductility,
-        fy=inp.fy,
+        axis_plus_fy=fy_beam_plus,
+        axis_minus_fy=fy_beam_minus,
     )
     # T2 is the reverse loading direction (swap plus/minus)
     res.t2 = get_joint_shear_vu_due_to_beams_mn_or_mpr(
@@ -340,7 +345,8 @@ def joint_shear_check(
         axis_minus_as_top=inp.as_beam_plus_top,
         axis_minus_as_bot=inp.as_beam_plus_bot,
         ductility=inp.ductility,
-        fy=inp.fy,
+        axis_plus_fy=fy_beam_minus,
+        axis_minus_fy=fy_beam_plus,
     )
 
     # Column shear V_col (N)
@@ -407,13 +413,17 @@ def get_joint_shear_vu_due_to_beams_mn_or_mpr(
     axis_minus_as_bot: float,
     ductility: str='Intermediate',
     fy: float=400,
+    axis_plus_fy: Optional[float]=None,
+    axis_minus_fy: Optional[float]=None,
 ):
     phi = 1.0
     if ductility.lower() == "high":
         phi = 1.25
-    as1 = axis_plus_as_top + axis_minus_as_bot
-    as2 = axis_plus_as_bot + axis_minus_as_top
-    vu1 = max(as1, as2) * phi * fy
+    axis_plus_fy = fy if axis_plus_fy is None else axis_plus_fy
+    axis_minus_fy = fy if axis_minus_fy is None else axis_minus_fy
+    force1 = axis_plus_as_top * axis_plus_fy + axis_minus_as_bot * axis_minus_fy
+    force2 = axis_plus_as_bot * axis_plus_fy + axis_minus_as_top * axis_minus_fy
+    vu1 = max(force1, force2) * phi
     return vu1
 
 def get_beam_section_mn(

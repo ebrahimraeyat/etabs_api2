@@ -136,7 +136,7 @@ class JointShearChecker:
         # Caches filled lazily
         self._section_dims_cache: Dict[str, _SectionDims] = {}
         self._fc_cache: Dict[str, float] = {}
-        self._fy_cache: Dict[str, float] = {}
+        self._beam_fy_cache: Dict[str, float] = {}
 
     # ------------------------------------------------------------------
     # Public API
@@ -216,19 +216,27 @@ class JointShearChecker:
 
             # Column above (for continuity & column shear)
             col_above = self._find_column_above(joint_pt, col_conn_df)
+            if col_above is None:
+                logger.debug(
+                    "Column %s has no column above joint %s; skipping unsupported exterior joint.",
+                    col_name,
+                    joint_pt,
+                )
+                continue
             col_below_dims = col_dims
             col_above_dims = sec_dims_table.get(
-                self._get_section_name(col_above) if col_above else None,
+                self._get_section_name(col_above),
                 col_dims,
             )
 
             # Column clear heights
             h_col_below = self._column_clear_height(col_row, pt_xyz, sec_dims_table, beam_conn_df, end="top")
-            h_col_above = self._column_clear_height_above(col_above, pt_xyz, sec_dims_table, beam_conn_df) if col_above else h_col_below
+            h_col_above = self._column_clear_height_above(col_above, pt_xyz, sec_dims_table, beam_conn_df)
+            if h_col_below is None or h_col_above is None:
+                continue
 
             # Material
             fc = self._get_fc(col_sec_name)
-            fy = self._get_fy(col_sec_name)
 
             # Beams at this joint
             beams_here = pt_to_beams.get(joint_pt, [])
@@ -247,10 +255,10 @@ class JointShearChecker:
                     beams_here=beams_here,
                     sec_dims_table=sec_dims_table,
                     beam_conn_df=beam_conn_df,
+                    col_conn_df=col_conn_df,
                     pt_xyz=pt_xyz,
                     joint_pt=joint_pt,
                     fc=fc,
-                    fy=fy,
                 )
                 if result_row is not None:
                     rows.append(result_row)
@@ -276,10 +284,10 @@ class JointShearChecker:
         beams_here: List[str],
         sec_dims_table: Dict[str, _SectionDims],
         beam_conn_df: pd.DataFrame,
+        col_conn_df: pd.DataFrame,
         pt_xyz: dict,
         joint_pt: str,
         fc: float,
-        fy: float,
     ) -> Optional[dict]:
         """
         Return a result dict for one column × one axis, or None if skipped.
@@ -290,17 +298,29 @@ class JointShearChecker:
         # h_col = column depth in loading direction
         # b_col = column width perpendicular to loading direction
         if axis == 2:
-            h_col     = col_dims.h   # t3 (ETABS: depth along local-2)
-            b_col     = col_dims.b   # t2
-            b_col_perp = col_dims.b  # column width in axis-3 direction
-        else:  # axis == 3
-            h_col     = col_dims.b   # t2 becomes depth along local-3
-            b_col     = col_dims.h   # t3 becomes width
+            h_col = col_dims.b       # t2: depth along local-2
+            b_col = col_dims.h       # t3: width perpendicular to local-2
             b_col_perp = col_dims.h
+        else:  # axis == 3
+            h_col = col_dims.h       # t3: depth along local-3
+            b_col = col_dims.b       # t2: width perpendicular to local-3
+            b_col_perp = col_dims.b
+
+        local2_angle_deg = self._get_column_local2_angle(col_name)
 
         # Classify beams
-        beams_plus, beams_minus, beams_transverse = self._classify_beams(
-            beams_here, beam_conn_df, pt_xyz, joint_pt, axis
+        (
+            beams_plus,
+            beams_minus,
+            beams_transverse_plus,
+            beams_transverse_minus,
+        ) = self._classify_beams(
+            beams_here,
+            beam_conn_df,
+            pt_xyz,
+            joint_pt,
+            axis,
+            local2_angle_deg,
         )
 
         # Need at least one beam on each side to perform the check
@@ -310,14 +330,27 @@ class JointShearChecker:
                 col_name, axis, len(beams_plus), len(beams_minus)
             )
             return None
+        if len(beams_plus) != 1 or len(beams_minus) != 1:
+            logger.warning(
+                "Column %s axis-%d has multiple beams on one face (plus=%d, minus=%d); "
+                "skipping unsupported joint topology.",
+                col_name,
+                axis,
+                len(beams_plus),
+                len(beams_minus),
+            )
+            return None
 
-        # Pick the controlling beam on each side (largest combined As)
-        beam_plus_name  = self._controlling_beam(beams_plus,  sec_dims_table)
-        beam_minus_name = self._controlling_beam(beams_minus, sec_dims_table)
+        beam_plus_name = beams_plus[0]
+        beam_minus_name = beams_minus[0]
 
         bp_sec   = sec_dims_table.get(self._get_section_name(beam_plus_name))
         bm_sec   = sec_dims_table.get(self._get_section_name(beam_minus_name))
         if bp_sec is None or bm_sec is None:
+            return None
+        fy_beam_plus = self._get_beam_fy(beam_plus_name)
+        fy_beam_minus = self._get_beam_fy(beam_minus_name)
+        if fy_beam_plus is None or fy_beam_minus is None:
             return None
 
         # Rebar at ends
@@ -345,25 +378,47 @@ class JointShearChecker:
             as_minus_bot = bm_rebar.as_bot_i
 
         # Clear spans for continuity check
-        l_plus  = self._beam_clear_span(beam_plus_name,  beam_conn_df, pt_xyz, col_dims)
-        l_minus = self._beam_clear_span(beam_minus_name, beam_conn_df, pt_xyz, col_dims)
+        l_plus = self._beam_clear_span(
+            beam_plus_name,
+            beam_conn_df,
+            col_conn_df,
+            pt_xyz,
+            joint_pt,
+            col_dims,
+            axis,
+            sec_dims_table,
+        )
+        l_minus = self._beam_clear_span(
+            beam_minus_name,
+            beam_conn_df,
+            col_conn_df,
+            pt_xyz,
+            joint_pt,
+            col_dims,
+            axis,
+            sec_dims_table,
+        )
+        if l_plus is None or l_minus is None:
+            return None
 
         # Transverse beams (perpendicular direction)
         trans_face1 = [
             sec_dims_table[self._get_section_name(b)].b
-            for b in beams_transverse
+            for b in beams_transverse_plus
             if self._get_section_name(b) in sec_dims_table
         ]
-        # Split into two faces (roughly): just pass all to both sides; the
-        # confinement function checks if ANY beam on EACH face qualifies.
-        # For a more exact split we'd need face direction — this is conservative.
-        trans_face2 = trans_face1  # same list → confined only if all qualify
+        trans_face2 = [
+            sec_dims_table[self._get_section_name(b)].b
+            for b in beams_transverse_minus
+            if self._get_section_name(b) in sec_dims_table
+        ]
 
         # Build input dataclass
         inp = JointShearInputs(
             ductility=self.ductility,
             fc=fc,
-            fy=fy,
+            fy_beam_plus=fy_beam_plus,
+            fy_beam_minus=fy_beam_minus,
             lambda_=self.lambda_,
             b_col=b_col,
             h_col=h_col,
@@ -395,18 +450,12 @@ class JointShearChecker:
         # ── geometry for plan-view drawing ───────────────────────────
         # Column local-2 angle: angle of local-2 axis measured from global +X
         # (ETABS returns it as degrees; 0° means local-2 points along +X)
-        try:
-            col_local2_angle_deg = float(
-                self.SapModel.FrameObj.GetLocalAxes(col_name)[0]
-            )
-        except Exception:
-            col_local2_angle_deg = 0.0
-
         geom_beams: List[dict] = []
         for side, beam_list in [
             ("plus", beams_plus),
             ("minus", beams_minus),
-            ("transverse", beams_transverse),
+            ("transverse_plus", beams_transverse_plus),
+            ("transverse_minus", beams_transverse_minus),
         ]:
             for b in beam_list:
                 angle = self._beam_angle_from_joint(b, joint_pt, beam_conn_df, pt_xyz)
@@ -423,7 +472,7 @@ class JointShearChecker:
         geometry = json.dumps({
             "col_b": col_dims.b,
             "col_h": col_dims.h,
-            "col_local2_angle_deg": round(col_local2_angle_deg, 3),
+            "col_local2_angle_deg": round(local2_angle_deg, 3),
             "direction": direction,
             "beams": geom_beams,
         })
@@ -532,22 +581,19 @@ class JointShearChecker:
         self._fc_cache[section_name] = fc
         return fc
 
-    def _get_fy(self, section_name: str) -> float:
-        """Return fy in MPa for the longitudinal rebar of a section."""
-        if section_name in self._fy_cache:
-            return self._fy_cache[section_name]
+    def _get_beam_fy(self, beam_name: str) -> Optional[float]:
+        """Return fy in MPa for the longitudinal rebar assigned to a beam."""
         try:
-            # GetRebarBeam / GetRebarColumn return rebar material name at index 0
-            if self.etabs.frame_obj.is_column(section_name):
-                rebar_mat = self.SapModel.PropFrame.GetRebarColumn(section_name)[0]
-            else:
-                rebar_mat = self.SapModel.PropFrame.GetRebarBeam(section_name)[0]
+            section_name = self._get_section_name(beam_name)
+            if section_name in self._beam_fy_cache:
+                return self._beam_fy_cache[section_name]
+            rebar_mat = self.SapModel.PropFrame.GetRebarBeam(section_name)[0]
             self.etabs.set_current_unit("N", "mm")
             fy = self.SapModel.PropMaterial.GetORebar(rebar_mat)[0]
         except Exception as exc:
-            logger.warning("Could not read fy for section %s: %s. Using default 400 MPa.", section_name, exc)
-            fy = 400.0
-        self._fy_cache[section_name] = fy
+            logger.warning("Could not read beam fy for %s: %s. Skipping joint check.", beam_name, exc)
+            return None
+        self._beam_fy_cache[section_name] = float(fy)
         return fy
 
     def _get_beam_end_rebars(self, beam_name: str) -> Optional[_BeamEndRebars]:
@@ -596,7 +642,7 @@ class JointShearChecker:
         sec_dims_table: Dict[str, _SectionDims],
         beam_conn_df: pd.DataFrame,
         end: str = "top",
-    ) -> float:
+    ) -> Optional[float]:
         """
         Clear height of a column = total length minus half beam depth at each end.
         Returns length in mm.
@@ -611,7 +657,14 @@ class JointShearChecker:
         half_beam_top = self._max_beam_half_depth(pt_j, beam_conn_df, sec_dims_table)
         half_beam_bot = self._max_beam_half_depth(pt_i, beam_conn_df, sec_dims_table)
         clear = total_length - half_beam_top - half_beam_bot
-        return max(clear, 200.0)   # at least 200 mm to avoid division by zero
+        if clear <= 0:
+            logger.warning(
+                "Column %s has non-positive clear height %.1f mm; skipping joint check.",
+                col_row.get("UniqueName", "<unknown>"),
+                clear,
+            )
+            return None
+        return clear
 
     def _column_clear_height_above(
         self,
@@ -619,10 +672,10 @@ class JointShearChecker:
         pt_xyz: dict,
         sec_dims_table: Dict[str, _SectionDims],
         beam_conn_df: pd.DataFrame,
-    ) -> float:
+    ) -> Optional[float]:
         """Clear height of the column above the joint."""
         if col_above is None:
-            return 3000.0  # sensible default when there is no column above
+            return None
         col_conn_df = self.etabs.database.read(
             "Column Object Connectivity",
             to_dataframe=True,
@@ -630,7 +683,8 @@ class JointShearChecker:
         )
         mask = col_conn_df["UniqueName"] == col_above
         if not mask.any():
-            return 3000.0
+            logger.warning("Column %s connectivity was not found; skipping joint check.", col_above)
+            return None
         col_row = col_conn_df.loc[mask].iloc[0]
         return self._column_clear_height(col_row, pt_xyz, sec_dims_table, beam_conn_df)
 
@@ -655,21 +709,70 @@ class JointShearChecker:
         self,
         beam_name: str,
         beam_conn_df: pd.DataFrame,
+        col_conn_df: pd.DataFrame,
         pt_xyz: dict,
+        joint_pt: str,
         col_dims: _SectionDims,
-    ) -> float:
+        axis: int,
+        sec_dims_table: Dict[str, _SectionDims],
+    ) -> Optional[float]:
         """
-        Clear span of a beam = node-to-node length minus half column depth at each end.
+        Clear span is node-to-node length less half the column depth at both
+        supports, measured in the beam's checked local-axis direction.
         """
         mask = beam_conn_df["UniqueName"] == beam_name
         if not mask.any():
-            return 5000.0
+            logger.warning("Beam %s connectivity was not found; skipping joint check.", beam_name)
+            return None
         row = beam_conn_df.loc[mask].iloc[0]
+        if joint_pt not in (row["UniquePtI"], row["UniquePtJ"]):
+            logger.warning("Beam %s is not connected to joint %s; skipping joint check.", beam_name, joint_pt)
+            return None
+        remote_pt = row["UniquePtJ"] if row["UniquePtI"] == joint_pt else row["UniquePtI"]
+        remote_mask = (
+            (col_conn_df["UniquePtI"] == remote_pt)
+            | (col_conn_df["UniquePtJ"] == remote_pt)
+        )
+        remote_columns = col_conn_df.loc[remote_mask, "UniqueName"].tolist()
+        remote_depths = []
+        for remote_column in remote_columns:
+            section_name = self._get_section_name(remote_column)
+            remote_dims = sec_dims_table.get(section_name)
+            if remote_dims is not None:
+                remote_depths.append(self._column_depth_in_axis(remote_dims, axis))
+        if not remote_depths:
+            logger.warning(
+                "Beam %s remote support at point %s has no usable column section; skipping joint check.",
+                beam_name,
+                remote_pt,
+            )
+            return None
+
         xi, yi, zi = pt_xyz[row["UniquePtI"]]
         xj, yj, zj = pt_xyz[row["UniquePtJ"]]
         total = math.sqrt((xj - xi) ** 2 + (yj - yi) ** 2 + (zj - zi) ** 2)
-        clear = total - col_dims.h  # deduct one full column depth (half on each side)
-        return max(clear, 200.0)
+        clear = total - (self._column_depth_in_axis(col_dims, axis) + max(remote_depths)) / 2.0
+        if clear <= 0:
+            logger.warning("Beam %s has non-positive clear span %.1f mm; skipping joint check.", beam_name, clear)
+            return None
+        return clear
+
+    @staticmethod
+    def _column_depth_in_axis(dims: _SectionDims, axis: int) -> float:
+        """Return the column cross-section dimension in local axis ``axis``."""
+        return dims.b if axis == 2 else dims.h
+
+    def _get_column_local2_angle(self, column_name: str) -> float:
+        """Return the local-2 plan angle of a column in degrees."""
+        try:
+            return float(self.SapModel.FrameObj.GetLocalAxes(column_name)[0])
+        except Exception as exc:
+            logger.warning(
+                "Column %s: could not read local axes (%s); assuming local-2 is global X.",
+                column_name,
+                exc,
+            )
+            return 0.0
 
     def _classify_beams(
         self,
@@ -678,21 +781,24 @@ class JointShearChecker:
         pt_xyz: dict,
         joint_pt: str,
         axis: int,
-    ) -> Tuple[List[str], List[str], List[str]]:
+        local2_angle_deg: float = 0.0,
+    ) -> Tuple[List[str], List[str], List[str], List[str]]:
         """
-        Split ``beam_names`` into three lists:
-        - plus side (in axis direction, positive)
-        - minus side (in axis direction, negative)
-        - transverse (perpendicular to axis)
-
-        ``axis=2`` → loading direction is Y (angle ≈ 90°).
-        ``axis=3`` → loading direction is X (angle ≈ 0° or 180°).
+        Split ``beam_names`` into four lists in the column's local plan axes:
+        - plus/minus side in the checked local axis;
+        - plus/minus side in the perpendicular local axis.
         """
         beams_plus:       List[str] = []
         beams_minus:      List[str] = []
-        beams_transverse: List[str] = []
+        beams_transverse_plus: List[str] = []
+        beams_transverse_minus: List[str] = []
 
-        jx, jy, _ = pt_xyz[joint_pt]
+        local2_angle_rad = math.radians(local2_angle_deg)
+        local2 = (math.cos(local2_angle_rad), math.sin(local2_angle_rad))
+        local3 = (-math.sin(local2_angle_rad), math.cos(local2_angle_rad))
+        axis_vector = local2 if axis == 2 else local3
+        transverse_vector = local3 if axis == 2 else local2
+        axis_limit = math.cos(math.radians(ANGLE_TOL_DEG))
 
         for b in beam_names:
             mask = beam_conn_df["UniqueName"] == b
@@ -710,30 +816,44 @@ class JointShearChecker:
             else:
                 dx, dy = xi - xj, yi - yj
 
-            angle_deg = math.degrees(math.atan2(dy, dx)) % 360  # 0..360
+            length = math.hypot(dx, dy)
+            if length == 0:
+                logger.warning("Beam %s has zero plan length at joint %s; skipping.", b, joint_pt)
+                continue
+            unit_vector = (dx / length, dy / length)
+            axis_projection = (
+                unit_vector[0] * axis_vector[0]
+                + unit_vector[1] * axis_vector[1]
+            )
+            transverse_projection = (
+                unit_vector[0] * transverse_vector[0]
+                + unit_vector[1] * transverse_vector[1]
+            )
 
-            if axis == 3:
-                # Loading direction is X (0° or 180°)
-                is_in_axis = abs(math.cos(math.radians(angle_deg))) >= math.cos(math.radians(ANGLE_TOL_DEG))
-                if is_in_axis:
-                    if 0 <= angle_deg < 180:
-                        beams_plus.append(b)
-                    else:
-                        beams_minus.append(b)
+            if abs(axis_projection) >= axis_limit:
+                if axis_projection > 0:
+                    beams_plus.append(b)
                 else:
-                    beams_transverse.append(b)
+                    beams_minus.append(b)
             else:
-                # axis == 2: Loading direction is Y (90° or 270°)
-                is_in_axis = abs(math.sin(math.radians(angle_deg))) >= math.cos(math.radians(ANGLE_TOL_DEG))
-                if is_in_axis:
-                    if 90 <= angle_deg < 270:
-                        beams_plus.append(b)
+                if abs(transverse_projection) >= axis_limit:
+                    if transverse_projection > 0:
+                        beams_transverse_plus.append(b)
                     else:
-                        beams_minus.append(b)
+                        beams_transverse_minus.append(b)
                 else:
-                    beams_transverse.append(b)
+                    logger.warning(
+                        "Beam %s at joint %s is not aligned with a column local axis; skipping.",
+                        b,
+                        joint_pt,
+                    )
 
-        return beams_plus, beams_minus, beams_transverse
+        return (
+            beams_plus,
+            beams_minus,
+            beams_transverse_plus,
+            beams_transverse_minus,
+        )
 
     def _beam_end_at_joint(
         self, beam_name: str, joint_pt: str, beam_conn_df: pd.DataFrame
@@ -769,20 +889,6 @@ class JointShearChecker:
         else:
             dx, dy = xi - xj, yi - yj
         return math.degrees(math.atan2(dy, dx)) % 360
-
-    def _controlling_beam(
-        self, beam_names: List[str], sec_dims_table: Dict[str, _SectionDims]
-    ) -> str:
-        """
-        Return the beam with the largest section depth × width (largest Ag).
-        This is a conservative proxy for the beam likely to govern joint shear.
-        """
-        def _ag(name: str) -> float:
-            sec = self._get_section_name(name)
-            dims = sec_dims_table.get(sec)
-            return dims.b * dims.h if dims else 0.0
-
-        return max(beam_names, key=_ag)
 
     # ------------------------------------------------------------------
     # Output helpers
