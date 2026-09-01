@@ -110,6 +110,76 @@ class OptimizerParams:
     allowed_bar_sizes: Optional[Sequence[str]] = None
     bar_priority: Optional[Sequence[str]] = None
     single_size_only: bool = False
+    # Structural depth & 90° boundary hook configuration
+    d_effective: Optional[float] = None  # mm (e.g. h_slab - 25 mm). If None, calculated or defaulted.
+    cover: float = 25.0  # mm concrete cover to tension reinforcement
+    hook_length: Optional[float] = None  # mm 90° hook leg length (e.g. 12 * db or d_effective - cover).
+    auto_hook_at_boundary: bool = True  # Auto-assign and draw 90° hooks at slab edges or openings.
+
+
+def point_in_polygon_2d(point: Tuple[float, float], polygon: Sequence[Tuple[float, float]]) -> bool:
+    """Determine if 2D point (x, y) is inside a polygon using ray-casting.
+
+    Args:
+        point: (x, y) tuple.
+        polygon: List of (x, y) vertex tuples.
+
+    Returns:
+        True if point is strictly inside or on edge of polygon.
+    """
+    x, y = point
+    n = len(polygon)
+    if n < 3:
+        return False
+    inside = False
+    p1x, p1y = polygon[0]
+    for i in range(n + 1):
+        p2x, p2y = polygon[i % n]
+        if y > min(p1y, p2y):
+            if y <= max(p1y, p2y):
+                if x <= max(p1x, p2x):
+                    if p1y != p2y:
+                        xinters = (y - p1y) * (p2x - p1x) / (p2y - p1y) + p1x
+                    else:
+                        xinters = p1x
+                    if p1x == p2x or x <= xinters:
+                        inside = not inside
+        p1x, p1y = p2x, p2y
+    return inside
+
+
+def is_point_outside_slab(
+    pt_xy: Tuple[float, float],
+    slab_polygons: Optional[Sequence[Sequence[Tuple[float, float]]]] = None,
+    opening_polygons: Optional[Sequence[Sequence[Tuple[float, float]]]] = None,
+    tolerance: float = 1e-3,
+) -> bool:
+    """Check if a 2D global coordinate point lies outside valid slab solid area.
+
+    A point is considered outside valid slab area if:
+    1. It lies outside ALL outer slab boundary polygons (when slab_polygons provided).
+    2. It lies inside ANY interior void / opening polygon (when opening_polygons provided).
+
+    Args:
+        pt_xy: (x, y) point coordinates.
+        slab_polygons: Sequence of polygon vertex lists for outer slab boundaries.
+        opening_polygons: Sequence of polygon vertex lists for interior voids/openings.
+        tolerance: Distance tolerance for boundary checking.
+
+    Returns:
+        True if point is outside valid solid slab, False if inside.
+    """
+    if slab_polygons:
+        inside_any_slab = any(point_in_polygon_2d(pt_xy, poly) for poly in slab_polygons if len(poly) >= 3)
+        if not inside_any_slab:
+            return True
+
+    if opening_polygons:
+        inside_any_opening = any(point_in_polygon_2d(pt_xy, poly) for poly in opening_polygons if len(poly) >= 3)
+        if inside_any_opening:
+            return True
+
+    return False
 
 
 class RebarOptimizer:
@@ -463,41 +533,69 @@ class RebarOptimizer:
         return out
 
     def assign_shapes(self, regions: List[dict], strip_geometry: Optional[dict]) -> List[dict]:
-        """Phase 9: assign piece shape labels using simplified geometry rules.
+        """Phase 9: assign piece shape labels using simplified geometry rules or 2D boundary checks.
 
         Args:
             regions: Final regions before reporting.
             strip_geometry: Optional geometry dict. Supported keys:
                 - length: total strip length
                 - openings: list of (start, end) opening spans
+                - slab_polygons: list of 2D polygon vertex lists for outer slab boundaries
+                - opening_polygons: list of 2D polygon vertex lists for openings/voids
+                - xy_func: callable function mapping station -> (X, Y) global coordinate
 
         Returns:
-            Regions with shape and hook metadata.
+            Regions with shape, hook, and hook_start/hook_end metadata.
         """
         strip_geometry = strip_geometry or {}
         l_total = float(strip_geometry.get("length", 0.0))
         openings = strip_geometry.get("openings", [])
+        slab_polys = strip_geometry.get("slab_polygons")
+        opening_polys = strip_geometry.get("opening_polygons")
+        xy_func = strip_geometry.get("xy_func")
+
+        has_2d_polys = bool(slab_polys or opening_polys) and callable(xy_func)
 
         for r in regions:
             shape = "Straight"
             length = r["end"] - r["start"]
+            hook_start = False
+            hook_end = False
 
-            # منطق اجرایی: قطعات کوتاه نزدیک تکیه گاه بهتر است L باشند
-            at_end = (r["start"] <= self.params.support_zone) or (
-                l_total > 0 and r["end"] >= max(0.0, l_total - self.params.support_zone)
-            )
-            if at_end and length < 2000:
-                shape = "L-shape"
+            if has_2d_polys and self.params.auto_hook_at_boundary:
+                pt_start = xy_func(float(r["start"]))
+                pt_end = xy_func(float(r["end"]))
+                hook_start = is_point_outside_slab(pt_start, slab_polys, opening_polys)
+                hook_end = is_point_outside_slab(pt_end, slab_polys, opening_polys)
 
-            # در عبور از بازشو، شکل U مناسب تر است
-            for op in openings:
-                op_start, op_end = float(op[0]), float(op[1])
-                if r["start"] < op_end and r["end"] > op_start:
+                if hook_start and hook_end:
                     shape = "U-shape"
-                    break
+                elif hook_start or hook_end:
+                    shape = "L-shape"
+                else:
+                    shape = "Straight"
+            else:
+                # Fallback to station / support zone / 1D opening span rules
+                at_start = r["start"] <= self.params.support_zone
+                at_end = l_total > 0 and r["end"] >= max(0.0, l_total - self.params.support_zone)
+
+                if (at_start or at_end) and length < 2000:
+                    shape = "L-shape"
+                    hook_start = at_start
+                    hook_end = at_end
+
+                for op in openings:
+                    op_start, op_end = float(op[0]), float(op[1])
+                    if r["start"] < op_end and r["end"] > op_start:
+                        shape = "U-shape"
+                        hook_start = True
+                        hook_end = True
+                        break
 
             r["shape"] = shape
             r["hook"] = "90" if shape in ("L-shape", "U-shape") else "None"
+            r["hook_start"] = hook_start
+            r["hook_end"] = hook_end
 
         return regions
 
@@ -969,7 +1067,39 @@ class RebarOptimizer:
                 if geom_len <= 1e-6:
                     continue
 
-                msp.add_lwpolyline([(x1, y1), (x2, y2)], dxfattribs={"layer": layer_name})
+                # Calculate normal vector for 90° hooks (perpendicular to bar line)
+                dx_bar = x2 - x1
+                dy_bar = y2 - y1
+                # Perpendicular direction
+                n1x, n1y = -dy_bar / geom_len, dx_bar / geom_len
+                # For 2D drawing, choose hook direction into slab interior or standard offset
+                hook_dir_x, hook_dir_y = (n1x, n1y) if is_top else (-n1x, -n1y)
+
+                hook_len = float(self.params.hook_length or 200.0)
+
+                # Determine 90° hook vertices
+                hook_start = d.get("hook_start", False) or (d.get("shape") in ("L-shape", "U-shape") and d.get("start") <= self.params.support_zone)
+                hook_end = d.get("hook_end", False) or (d.get("shape") in ("L-shape", "U-shape") and d.get("end") >= s_vals[-1] - self.params.support_zone)
+
+                if d.get("shape") == "U-shape":
+                    hook_start = True
+                    hook_end = True
+
+                polyline_pts = []
+                if hook_start:
+                    hx1 = x1 + hook_dir_x * hook_len
+                    hy1 = y1 + hook_dir_y * hook_len
+                    polyline_pts.append((hx1, hy1))
+                
+                polyline_pts.append((x1, y1))
+                polyline_pts.append((x2, y2))
+
+                if hook_end:
+                    hx2 = x2 + hook_dir_x * hook_len
+                    hy2 = y2 + hook_dir_y * hook_len
+                    polyline_pts.append((hx2, hy2))
+
+                msp.add_lwpolyline(polyline_pts, dxfattribs={"layer": layer_name})
                 drawn_region_count += 1
 
                 label = self._bars_text(d.get("bars", []))

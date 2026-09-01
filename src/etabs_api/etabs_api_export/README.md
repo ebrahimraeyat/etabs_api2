@@ -50,6 +50,29 @@ export_steel_frame_plan_to_dxf(
 )
 ```
 
+### `export_to_dxf_slab_rebars`
+
+Exports optimized slab design strip rebars to a 2D DXF plan view mapped to ETABS global coordinates.
+
+- Checks 2D slab boundaries and interior openings (voids).
+- Renders 90° bent hook legs (Straight, L-shape, U-shape) turned into the slab interior.
+- Annotates rebar bar counts, diameters, and total piece lengths (e.g. `2#16 L=350`).
+- Overlays structural beam boundaries and column profiles when `draw_floor_plan=True`.
+
+Example:
+
+```python
+from etabs_api.etabs_api_export.export_plans_to_dxf import export_to_dxf_slab_rebars
+
+export_to_dxf_slab_rebars(
+    etabs=etabs,
+    filename='slab_rebars.dxf',
+    stories=['Story1'],
+    top_bottom='both',
+    draw_floor_plan=True,
+)
+```
+
 ## Notes
 
 - This module is designed to work with the ETABS wrapper objects available in `etabs_api`.

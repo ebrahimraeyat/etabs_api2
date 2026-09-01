@@ -246,3 +246,47 @@ def test_export_etabs_slab_to_dxf(tmp_path):
     assert counts["REBAR_TOP"] >= 1
     assert counts["REBAR_BOT"] >= 1
 
+
+def test_2d_slab_boundary_and_hook_shape_assignment():
+    from rebars.optimizer import is_point_outside_slab, RebarOptimizer
+
+    # Define a 10m x 6m outer slab rectangle with a 2m x 2m central void / opening
+    outer_slab = [(0.0, 0.0), (10000.0, 0.0), (10000.0, 6000.0), (0.0, 6000.0)]
+    opening_void = [(4000.0, 2000.0), (6000.0, 2000.0), (6000.0, 4000.0), (4000.0, 4000.0)]
+
+    # Points inside solid slab
+    assert not is_point_outside_slab((2000.0, 3000.0), [outer_slab], [opening_void])
+    # Point outside outer slab
+    assert is_point_outside_slab((-500.0, 3000.0), [outer_slab], [opening_void])
+    assert is_point_outside_slab((10500.0, 3000.0), [outer_slab], [opening_void])
+    # Point inside opening void
+    assert is_point_outside_slab((5000.0, 3000.0), [outer_slab], [opening_void])
+
+    # Test assign_shapes with 2D boundary function
+    optimizer = RebarOptimizer(params={"auto_hook_at_boundary": True})
+    regions = [
+        {"start": 0.0, "end": 1500.0, "length": 1500.0, "peak_value": 200.0},
+        {"start": 2000.0, "end": 4500.0, "length": 2500.0, "peak_value": 250.0},
+    ]
+
+    def _mock_xy(station: float):
+        # Strip running along y = 3000 from x = -200 to x = 8000
+        return (station - 200.0, 3000.0)
+
+    strip_geom = {
+        "length": 8000.0,
+        "slab_polygons": [outer_slab],
+        "opening_polygons": [opening_void],
+        "xy_func": _mock_xy,
+    }
+
+    assigned = optimizer.assign_shapes(regions, strip_geom)
+    # Region 0: station 0.0 (x = -200.0, outside slab -> hook_start=True), station 1500 (x = 1300.0, inside -> hook_end=False) -> L-shape
+    assert assigned[0]["shape"] == "L-shape"
+    assert assigned[0]["hook_start"] is True
+    assert assigned[0]["hook_end"] is False
+
+    # Region 1: station 2000.0 (x = 1800.0, inside -> hook_start=False), station 4500.0 (x = 4300.0, inside opening -> hook_end=True) -> L-shape
+    assert assigned[1]["shape"] == "L-shape"
+    assert assigned[1]["hook_end"] is True
+

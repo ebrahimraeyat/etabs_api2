@@ -258,6 +258,31 @@ use feasibility-first ranking; soft controls add their weighted violation to
 the configured objective penalty. The evaluator-level `progress_callback`
 runs immediately after ETABS result collection. The optimization-level
 `evaluation_callback` receives an `EvaluationRecord` after scoring, including
+
+## Slab Rebar Optimization & Detailing
+
+`rebars.optimizer` converts ETABS slab design strip demand into constructible rebar layouts, applying 2D boundary checks, 90° hook assignment, and effective depth ($d = h_{\text{slab}} - 25\text{ mm}$) rules.
+
+```python
+from rebars import RebarOptimizer
+from etabs_api.etabs_api_export.export_plans_to_dxf import export_to_dxf_slab_rebars
+
+# Initialize optimizer with slab effective depth & 90° hook parameters
+optimizer = RebarOptimizer(params={
+    "d_effective": 225.0,            # mm (e.g. h_slab - 25 mm)
+    "cover": 25.0,                  # mm cover distance
+    "auto_hook_at_boundary": True,   # Detect slab boundaries & void openings
+    "hook_length": 200.0,           # mm 90° hook leg length
+})
+
+# Run optimization on ETABS slab design strips & export to DXF
+export_to_dxf_slab_rebars(
+    etabs=etabs,
+    filename="slab_rebars_detailing.dxf",
+    stories=["Story1"],
+    top_bottom="both",
+)
+```
 feasibility, penalties, control details, and the decoded design. Cached
 candidates do not generate duplicate evaluation records.
 
