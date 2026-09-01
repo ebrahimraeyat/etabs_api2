@@ -756,7 +756,17 @@ class RebarOptimizer:
             is_top = d.get("layer", "TOP").upper() == "TOP"
             layer = "REBAR_TOP" if is_top else "REBAR_BOT"
             y = 100.0 if is_top else 0.0
-            msp.add_lwpolyline([(d["start"], y), (d["end"], y)], dxfattribs={"layer": layer})
+
+            hook_len = float(self.params.hook_length) if self.params.hook_length is not None else 12.0 * self._get_max_bar_diameter(d.get("bars", []))
+            pts = []
+            if d.get("hook_start", False) or d.get("shape") in ("L-shape", "U-shape"):
+                pts.append((d["start"], y + hook_len))
+            pts.append((d["start"], y))
+            pts.append((d["end"], y))
+            if d.get("hook_end", False) or d.get("shape") == "U-shape":
+                pts.append((d["end"], y + hook_len))
+
+            msp.add_lwpolyline(pts, dxfattribs={"layer": layer})
             label = self._bars_text(d.get("bars", []))
             mark = d.get("mark", "")
             text = f"{mark} {label} L={int(round(d['length']))}".strip()
@@ -1075,7 +1085,12 @@ class RebarOptimizer:
                 # For 2D drawing, choose hook direction into slab interior or standard offset
                 hook_dir_x, hook_dir_y = (n1x, n1y) if is_top else (-n1x, -n1y)
 
-                hook_len = float(self.params.hook_length or 200.0)
+                # Determine 90° hook length based on max bar diameter (12 * max_db) unless overridden
+                if self.params.hook_length is not None:
+                    hook_len = float(self.params.hook_length)
+                else:
+                    max_db = self._get_max_bar_diameter(d.get("bars", []))
+                    hook_len = 12.0 * max_db
 
                 # Determine 90° hook vertices
                 hook_start = d.get("hook_start", False) or (d.get("shape") in ("L-shape", "U-shape") and d.get("start") <= self.params.support_zone)
@@ -1677,7 +1692,27 @@ class RebarOptimizer:
         Returns:
             Diameter as float.
         """
-        return float(bar_name.lower().replace("phi", ""))
+        cleaned = str(bar_name).lower().replace("phi", "").replace("φ", "").replace("#", "").strip()
+        try:
+            return float(cleaned)
+        except ValueError:
+            return 12.0
+
+    def _get_max_bar_diameter(self, bars: List[Tuple[str, int]]) -> float:
+        """Find the maximum bar diameter in mm among selected bar combinations.
+
+        If multiple bar sizes are used in a region (e.g. 2phi16 + 1phi12), returns
+        the largest diameter (16.0 mm).
+
+        Args:
+            bars: List of (bar_name, count) tuples.
+
+        Returns:
+            Maximum diameter in mm (defaults to 12.0 mm if bars is empty).
+        """
+        if not bars:
+            return 12.0
+        return max(self._diameter(b[0]) for b in bars)
 
     def _piece_weight_kg(self, bars: BarSelection, length_mm: float) -> float:
         """Estimate piece weight from area, length, and steel density.

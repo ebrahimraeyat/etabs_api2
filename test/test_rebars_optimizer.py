@@ -290,3 +290,14 @@ def test_2d_slab_boundary_and_hook_shape_assignment():
     assert assigned[1]["shape"] == "L-shape"
     assert assigned[1]["hook_end"] is True
 
+
+def test_hook_length_calculated_from_max_bar_diameter():
+    optimizer = RebarOptimizer()
+    # Single bar diameter phi16 -> 12 * 16 = 192 mm
+    bars_16 = [("phi16", 2)]
+    assert optimizer._get_max_bar_diameter(bars_16) == 16.0
+
+    # Mixed bar diameters phi16 and phi20 -> max is 20 -> 12 * 20 = 240 mm
+    bars_mixed = [("phi16", 2), ("phi20", 1)]
+    assert optimizer._get_max_bar_diameter(bars_mixed) == 20.0
+
