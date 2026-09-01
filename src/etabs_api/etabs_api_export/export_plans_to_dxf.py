@@ -7,7 +7,7 @@ from typing import List, Iterable, Union, Optional, Sequence
 import numpy as np
 import matplotlib.pyplot as plt
 
-from etabs_api.python_functions import open_file
+from etabs_api.python_functions import get_temp_filepath, open_file
 
 # try:
 #     from docx.shared import Inches
@@ -300,7 +300,7 @@ def export_to_dxf(
 
 def export_to_dxf_slab_rebars(
     etabs,
-    filename,
+    filename=None,
     Open_file: bool=False,
     stories: Optional[Sequence[str]] = None,
     strip_objects: Optional[Sequence[str]] = None,
@@ -318,9 +318,14 @@ def export_to_dxf_slab_rebars(
 
     This function reads slab flexure/shear design rebar demand from ETABS,
     runs the strip optimizer per (Story, StripObject, Layer), and writes a
-    single DXF drawing.
+    single DXF drawing. If filename is omitted, the DXF file is created in
+    the system TEMP directory.
     """
     from rebars import RebarOptimizer
+
+    if filename is None:
+        filename = get_temp_filepath(suffix='dxf', filename='slab_rebars_detailing', random=True)
+    filename = Path(filename)
 
     optimizer = RebarOptimizer(params=(optimizer_params or {}))
     bridge = optimizer.run_from_etabs_slab(
@@ -341,6 +346,7 @@ def export_to_dxf_slab_rebars(
         story_note_label=story_note_label,
         draw_floor_plan=draw_floor_plan,
     )
+    bridge['dxf_output_path'] = filename
     if Open_file:
         open_file(filename=filename)
     return bridge

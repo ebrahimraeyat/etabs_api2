@@ -264,8 +264,14 @@ runs immediately after ETABS result collection. The optimization-level
 `rebars.optimizer` converts ETABS slab design strip demand into constructible rebar layouts, applying 2D boundary checks, 90° hook assignment, and effective depth ($d = h_{\text{slab}} - 25\text{ mm}$) rules.
 
 ```python
+from pathlib import Path
+import tempfile
+
 from rebars import RebarOptimizer
 from etabs_api.etabs_api_export.export_plans_to_dxf import export_to_dxf_slab_rebars
+
+temp_dir = Path(tempfile.gettempdir()) / "etabs_api"
+temp_dir.mkdir(exist_ok=True)
 
 # Initialize optimizer with slab effective depth & 90° hook parameters
 optimizer = RebarOptimizer(params={
@@ -278,7 +284,7 @@ optimizer = RebarOptimizer(params={
 # Run optimization on ETABS slab design strips & export to DXF
 export_to_dxf_slab_rebars(
     etabs=etabs,
-    filename="slab_rebars_detailing.dxf",
+    filename=temp_dir / "slab_rebars_detailing.dxf",
     stories=["Story1"],
     top_bottom="both",
 )

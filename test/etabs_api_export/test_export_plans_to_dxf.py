@@ -84,6 +84,59 @@ def test_export_to_dxf_slab_rebars_mock(tmp_path):
     assert out.stat().st_size > 0
 
 
+def test_export_to_dxf_slab_rebars_uses_temp_when_filename_omitted(tmp_path, monkeypatch):
+    pytest.importorskip("ezdxf")
+
+    class _MockStory:
+        def storyname_and_levels(self):
+            return {"S1": 0.0}
+
+        def get_story_boundbox(self, story_name, len_unit='m'):
+            return (0.0, 0.0, 4.0, 1.0)
+
+    class _MockFrameObj:
+        def get_beams_columns_on_stories(self):
+            return {"S1": ([], [])}
+
+        def get_section_type_and_geometry(self, names):
+            return {}
+
+    class _MockDatabase:
+        def get_slab_rebars_for_drawing(self, **kwargs):
+            return pd.DataFrame(
+                {
+                    'Story': ['S1', 'S1'],
+                    'StripObject': ['ST1', 'ST1'],
+                    'Layer': ['A', 'A'],
+                    'Station': [0.0, 4000.0],
+                    'Face': ['TOP', 'TOP'],
+                    'Area': [180.0, 240.0],
+                    'GlobalX': [0.0, 4.0],
+                    'GlobalY': [0.0, 0.0],
+                    'Status': ['OK', 'OK'],
+                    'VArea': [0.0, 0.0],
+                }
+            )
+
+    class _MockEtabs:
+        def __init__(self):
+            self.story = _MockStory()
+            self.frame_obj = _MockFrameObj()
+            self.database = _MockDatabase()
+
+    out = tmp_path / 'temp_slab_rebars.dxf'
+    monkeypatch.setattr(export_plans_to_dxf, 'get_temp_filepath', lambda **kwargs: out)
+
+    bridge = export_plans_to_dxf.export_to_dxf_slab_rebars(
+        etabs=_MockEtabs(),
+        top_bottom='top',
+    )
+
+    assert bridge['dxf_output_path'] == out
+    assert out.exists()
+    assert out.stat().st_size > 0
+
+
 def test_export_steel_frame_plan_to_dxf_mock(tmp_path):
     pytest.importorskip("ezdxf")
 
@@ -123,6 +176,9 @@ def test_export_steel_frame_plan_to_dxf_mock(tmp_path):
             self.story = _MockStory()
             self.frame_obj = _MockFrameObj()
             self.SapModel = type("_Sap", (), {"FrameObj": _MockSapFrameObj()})()
+
+        def set_current_unit(self, force, length):
+            return None
 
     out = tmp_path / 'steel_frame_plan.dxf'
     export_steel_frame_plan_to_dxf(

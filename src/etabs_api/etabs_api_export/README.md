@@ -62,11 +62,17 @@ Exports optimized slab design strip rebars to a 2D DXF plan view mapped to ETABS
 Example:
 
 ```python
+from pathlib import Path
+import tempfile
+
 from etabs_api.etabs_api_export.export_plans_to_dxf import export_to_dxf_slab_rebars
+
+temp_dir = Path(tempfile.gettempdir()) / "etabs_api"
+temp_dir.mkdir(exist_ok=True)
 
 export_to_dxf_slab_rebars(
     etabs=etabs,
-    filename='slab_rebars.dxf',
+    filename=temp_dir / 'slab_rebars.dxf',
     stories=['Story1'],
     top_bottom='both',
     draw_floor_plan=True,
