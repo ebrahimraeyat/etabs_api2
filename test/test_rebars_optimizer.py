@@ -256,6 +256,8 @@ def test_2d_slab_boundary_and_hook_shape_assignment():
 
     # Points inside solid slab
     assert not is_point_outside_slab((2000.0, 3000.0), [outer_slab], [opening_void])
+    assert not is_point_outside_slab((0.0, 3000.0), [outer_slab], [opening_void])
+    assert not is_point_outside_slab((5000.0, 0.0), [outer_slab], [opening_void])
     # Point outside outer slab
     assert is_point_outside_slab((-500.0, 3000.0), [outer_slab], [opening_void])
     assert is_point_outside_slab((10500.0, 3000.0), [outer_slab], [opening_void])

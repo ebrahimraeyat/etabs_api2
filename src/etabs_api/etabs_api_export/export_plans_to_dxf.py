@@ -424,9 +424,13 @@ def _build_slab_rebar_story_geometry(etabs, stories: Optional[Sequence[str]] = N
             by_story.setdefault(story, {})['slab_polygons'] = polygons
         for story in set(floor_polygons) | set(explicit_openings):
             story_geometry = by_story.setdefault(story, {})
+            perimeter_polygon = _get_story_perimeter_polygon(etabs, story)
+            if perimeter_polygon:
+                story_geometry['perimeter_polygons'] = [perimeter_polygon]
             inferred = _infer_opening_polygons(
                 floor_polygons.get(story, []),
                 story_geometry.get('beam_polygons', []),
+                story_geometry.get('perimeter_polygons'),
             )
             openings = [*explicit_openings.get(story, []), *inferred]
             if openings:
@@ -456,7 +460,24 @@ def _get_area_polygons_by_story(area, area_type: str, story_filter: Optional[set
     return by_story
 
 
-def _infer_opening_polygons(slab_polygons, beam_polygons) -> list:
+def _get_story_perimeter_polygon(etabs, story: str) -> Optional[list]:
+    story_obj = getattr(etabs, 'story', None)
+    if story_obj is None or not hasattr(story_obj, 'get_story_boundbox'):
+        return None
+    try:
+        xmin, ymin, xmax, ymax = story_obj.get_story_boundbox(story, len_unit='mm')
+    except Exception:
+        return None
+    xmin = float(xmin)
+    ymin = float(ymin)
+    xmax = float(xmax)
+    ymax = float(ymax)
+    if xmax <= xmin or ymax <= ymin:
+        return None
+    return [(xmin, ymin), (xmax, ymin), (xmax, ymax), (xmin, ymax)]
+
+
+def _infer_opening_polygons(slab_polygons, beam_polygons, perimeter_polygons=None) -> list:
     occupied_polygons = [*slab_polygons, *beam_polygons]
     if not occupied_polygons:
         return []
@@ -469,28 +490,50 @@ def _infer_opening_polygons(slab_polygons, beam_polygons) -> list:
             "(pip install etabs-api[rebars] or pip install shapely)."
         ) from exc
 
-    shapes = []
-    for points in occupied_polygons:
-        if len(points) < 3:
-            continue
-        shape = Polygon(points)
-        if not shape.is_valid:
-            shape = shape.buffer(0)
-        if not shape.is_empty:
-            shapes.append(shape)
+    shapes = _make_shapely_polygons(occupied_polygons, Polygon)
     if not shapes:
         return []
 
     occupied = unary_union(shapes)
-    polygons = list(occupied.geoms) if occupied.geom_type == 'MultiPolygon' else [occupied]
+    perimeters = _make_shapely_polygons(perimeter_polygons or [], Polygon)
+    if perimeters:
+        void_geometry = unary_union(perimeters).difference(occupied)
+        return [
+            [(float(x), float(y)) for x, y in polygon.exterior.coords[:-1]]
+            for polygon in _iter_shapely_polygons(void_geometry)
+            if polygon.area > 1e-6 and len(polygon.exterior.coords) >= 4
+        ]
+
     openings = []
-    for polygon in polygons:
+    for polygon in _iter_shapely_polygons(occupied):
         openings.extend(
             [(float(x), float(y)) for x, y in interior.coords[:-1]]
             for interior in polygon.interiors
             if len(interior.coords) >= 4
         )
     return openings
+
+
+def _make_shapely_polygons(polygons, polygon_class) -> list:
+    shapes = []
+    for points in polygons:
+        if len(points) < 3:
+            continue
+        shape = polygon_class(points)
+        if not shape.is_valid:
+            shape = shape.buffer(0)
+        shapes.extend(_iter_shapely_polygons(shape))
+    return [shape for shape in shapes if not shape.is_empty and shape.area > 1e-6]
+
+
+def _iter_shapely_polygons(geometry):
+    if geometry.is_empty:
+        return
+    if geometry.geom_type == 'Polygon':
+        yield geometry
+    elif hasattr(geometry, 'geoms'):
+        for item in geometry.geoms:
+            yield from _iter_shapely_polygons(item)
 
 
 def _add_slab_story_note(msp, story: str, level: float, x: float, y: float, label: str = 'Slab reinforcement'):

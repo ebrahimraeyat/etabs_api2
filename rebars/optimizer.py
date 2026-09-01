@@ -117,7 +117,7 @@ class OptimizerParams:
     auto_hook_at_boundary: bool = True  # Auto-assign and draw 90° hooks at slab edges or openings.
 
 
-def point_in_polygon_2d(point: Tuple[float, float], polygon: Sequence[Tuple[float, float]]) -> bool:
+def point_in_polygon_2d(point: Tuple[float, float], polygon: Sequence[Tuple[float, float]], tolerance: float = 1e-6) -> bool:
     """Determine if 2D point (x, y) is inside a polygon using ray-casting.
 
     Args:
@@ -131,6 +131,9 @@ def point_in_polygon_2d(point: Tuple[float, float], polygon: Sequence[Tuple[floa
     n = len(polygon)
     if n < 3:
         return False
+    for p1, p2 in zip(polygon, list(polygon[1:]) + [polygon[0]]):
+        if _point_on_segment_2d(point, p1, p2, tolerance=tolerance):
+            return True
     inside = False
     p1x, p1y = polygon[0]
     for i in range(n + 1):
@@ -146,6 +149,22 @@ def point_in_polygon_2d(point: Tuple[float, float], polygon: Sequence[Tuple[floa
                         inside = not inside
         p1x, p1y = p2x, p2y
     return inside
+
+
+def _point_on_segment_2d(point, start, end, tolerance: float = 1e-6) -> bool:
+    px, py = point
+    x1, y1 = start
+    x2, y2 = end
+    dx = x2 - x1
+    dy = y2 - y1
+    length_sq = dx * dx + dy * dy
+    if length_sq <= tolerance * tolerance:
+        return math.hypot(px - x1, py - y1) <= tolerance
+    cross = (px - x1) * dy - (py - y1) * dx
+    if abs(cross) > tolerance * math.sqrt(length_sq):
+        return False
+    dot = (px - x1) * dx + (py - y1) * dy
+    return -tolerance <= dot <= length_sq + tolerance
 
 
 def is_point_outside_slab(
@@ -170,12 +189,12 @@ def is_point_outside_slab(
         True if point is outside valid solid slab, False if inside.
     """
     if slab_polygons:
-        inside_any_slab = any(point_in_polygon_2d(pt_xy, poly) for poly in slab_polygons if len(poly) >= 3)
+        inside_any_slab = any(point_in_polygon_2d(pt_xy, poly, tolerance=tolerance) for poly in slab_polygons if len(poly) >= 3)
         if not inside_any_slab:
             return True
 
     if opening_polygons:
-        inside_any_opening = any(point_in_polygon_2d(pt_xy, poly) for poly in opening_polygons if len(poly) >= 3)
+        inside_any_opening = any(point_in_polygon_2d(pt_xy, poly, tolerance=tolerance) for poly in opening_polygons if len(poly) >= 3)
         if inside_any_opening:
             return True
 

@@ -234,6 +234,119 @@ def test_story_geometry_infers_opening_from_missing_floor_and_beam_area():
     assert max(y for _, y in opening) == pytest.approx(6000.0)
 
 
+def test_story_geometry_infers_void_connected_to_occupied_outer_boundary():
+    pytest.importorskip("shapely")
+
+    class _MockStory:
+        def get_story_boundbox(self, story_name, len_unit='mm'):
+            return (0.0, 0.0, 10000.0, 10000.0)
+
+    class _MockFrameObj:
+        def get_beams_columns_on_stories(self):
+            return {"S1": ([], [])}
+
+    class _MockArea:
+        def get_points_coordinate_of_all_areas(self, type_='floor'):
+            if type_ == 'opening':
+                return {}
+            return {
+                'F1': [(0, 0), (10000, 0), (10000, 4000), (0, 4000)],
+                'F2': [(0, 6000), (10000, 6000), (10000, 10000), (0, 10000)],
+                'F3': [(4000, 4000), (10000, 4000), (10000, 6000), (4000, 6000)],
+            }
+
+        def get_label_from_name(self, name):
+            return name, 'S1'
+
+    mock_etabs = type(
+        '_MockEtabs',
+        (),
+        {'story': _MockStory(), 'frame_obj': _MockFrameObj(), 'area': _MockArea()},
+    )()
+
+    geometry = export_plans_to_dxf._build_slab_rebar_story_geometry(mock_etabs)
+
+    opening = geometry['by_story']['S1']['opening_polygons'][0]
+    assert min(x for x, _ in opening) == pytest.approx(0.0)
+    assert max(x for x, _ in opening) == pytest.approx(4000.0)
+    assert min(y for _, y in opening) == pytest.approx(4000.0)
+    assert max(y for _, y in opening) == pytest.approx(6000.0)
+
+
+def test_export_to_dxf_slab_rebars_cuts_bars_at_perimeter_inferred_void(tmp_path):
+    pytest.importorskip("ezdxf")
+    pytest.importorskip("shapely")
+
+    class _MockStory:
+        def storyname_and_levels(self):
+            return {"S1": 0.0}
+
+        def get_story_boundbox(self, story_name, len_unit='mm'):
+            return (0.0, 0.0, 10000.0, 10000.0)
+
+    class _MockFrameObj:
+        def get_beams_columns_on_stories(self):
+            return {"S1": ([], [])}
+
+        def get_section_type_and_geometry(self, names):
+            return {}
+
+    class _MockArea:
+        def get_points_coordinate_of_all_areas(self, type_='floor'):
+            if type_ == 'opening':
+                return {}
+            return {
+                'F1': [(0, 0), (10000, 0), (10000, 4000), (0, 4000)],
+                'F2': [(0, 6000), (10000, 6000), (10000, 10000), (0, 10000)],
+                'F3': [(4000, 4000), (10000, 4000), (10000, 6000), (4000, 6000)],
+            }
+
+        def get_label_from_name(self, name):
+            return name, 'S1'
+
+    class _MockDatabase:
+        def get_slab_rebars_for_drawing(self, **kwargs):
+            return pd.DataFrame(
+                {
+                    'Story': ['S1', 'S1'],
+                    'StripObject': ['ST1', 'ST1'],
+                    'Layer': ['A', 'A'],
+                    'Station': [0.0, 10000.0],
+                    'Face': ['TOP', 'TOP'],
+                    'Area': [260.0, 260.0],
+                    'GlobalX': [0.0, 10000.0],
+                    'GlobalY': [5000.0, 5000.0],
+                    'Status': ['OK', 'OK'],
+                    'VArea': [0.0, 0.0],
+                }
+            )
+
+    class _MockEtabs:
+        def __init__(self):
+            self.story = _MockStory()
+            self.frame_obj = _MockFrameObj()
+            self.area = _MockArea()
+            self.database = _MockDatabase()
+
+        def set_current_unit(self, force, length):
+            return None
+
+    out = tmp_path / 'slab_rebars_perimeter_void.dxf'
+    bridge = export_plans_to_dxf.export_to_dxf_slab_rebars(
+        etabs=_MockEtabs(),
+        filename=out,
+        top_bottom='top',
+        optimizer_params={'cover': 25.0},
+        draw_floor_plan=False,
+    )
+
+    regions = bridge['strips'][('S1', 'ST1', 'A')]['top']['regions']
+    assert len(regions) == 1
+    assert regions[0]['start'] == pytest.approx(4025.0, abs=1e-3)
+    assert regions[0]['hook_start'] is True
+    assert out.exists()
+
+
 def test_inferred_openings_exclude_exterior_gaps_and_beam_footprints():
     pytest.importorskip("shapely")
     slabs_around_void = [

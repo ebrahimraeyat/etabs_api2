@@ -54,7 +54,7 @@ export_steel_frame_plan_to_dxf(
 
 Exports optimized slab design strip rebars to a 2D DXF plan view mapped to ETABS global coordinates.
 
-- Checks 2D slab boundaries and interior openings (voids).
+- Checks 2D slab boundaries and voids inside the story perimeter where no slab or beam footprint exists.
 - Renders 90° bent hook legs (Straight, L-shape, U-shape) turned into the slab interior.
 - Annotates rebar bar counts, diameters, and total piece lengths (e.g. `2#16 L=350`).
 - Overlays structural beam boundaries and column profiles when `draw_floor_plan=True`.
