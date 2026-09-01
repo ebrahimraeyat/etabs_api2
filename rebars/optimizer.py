@@ -877,6 +877,113 @@ class RebarOptimizer:
 
         return {"input": df, "strips": strip_results}
 
+    def generate_etabs_slab_summary_table(
+        self,
+        bridge_result: dict,
+        solution_key: str = "knee_point",
+    ) -> pd.DataFrame:
+        """Generate a station-by-station summary table comparing ETABS demand,
+        1.33x demand factor (where applicable), baseline continuous rebar, extra demand,
+        and provided rebar area for TOP and BOT faces.
+
+        Columns:
+            Story, StripObject, Layer, Station, GlobalX, GlobalY,
+            As_req_TOP, As_1.33_TOP, As_continuous_TOP, As_drawn_TOP,
+            As_req_BOT, As_1.33_BOT, As_continuous_BOT, As_drawn_BOT
+
+        Args:
+            bridge_result: Output dictionary from ``run_from_etabs_slab``.
+            solution_key: Which layout solution to pick per strip (default: "knee_point").
+
+        Returns:
+            pandas DataFrame containing the full station-by-station summary.
+        """
+        input_df = bridge_result.get("input")
+        strips = bridge_result.get("strips", {})
+        if input_df is None or len(input_df) == 0:
+            return pd.DataFrame()
+
+        cont_top = float(self.params.continuous_rebar_top)
+        cont_bot = float(self.params.continuous_rebar_bot)
+
+        def _pick_layout(run_result: dict) -> dict:
+            solutions = run_result.get("solutions", {})
+            layout = solutions.get(solution_key)
+            if layout is None:
+                layout = solutions.get("min_weight")
+            if layout is None:
+                pareto = solutions.get("pareto", [])
+                if pareto:
+                    layout = pareto[0]
+            if layout is None:
+                designs = run_result.get("top", {}).get("regions", []) + run_result.get("bottom", {}).get("regions", [])
+                layout = {"designs": designs}
+            return layout
+
+        rows = []
+        group_cols = ["Story", "StripObject", "Layer"]
+
+        for (story, strip_obj, layer), grp in input_df.groupby(group_cols):
+            run_result = strips.get((story, strip_obj, layer))
+            if not run_result:
+                continue
+
+            layout = _pick_layout(run_result)
+            designs = layout.get("designs", [])
+            top_designs = [d for d in designs if d.get("layer", "TOP").upper() == "TOP"]
+            bot_designs = [d for d in designs if d.get("layer", "TOP").upper() == "BOT"]
+
+            top_grp = grp[grp["Face"] == "TOP"]
+            bot_grp = grp[grp["Face"] == "BOT"]
+
+            station_points = grp.groupby("Station", as_index=False)[["GlobalX", "GlobalY"]].mean()
+            station_map = {row["Station"]: (row["GlobalX"], row["GlobalY"]) for _, row in station_points.iterrows()}
+            stations = sorted(station_map.keys())
+
+            top_req_map = top_grp.groupby("Station")["Area"].max().to_dict()
+            bot_req_map = bot_grp.groupby("Station")["Area"].max().to_dict()
+
+            for st in stations:
+                gx, gy = station_map[st]
+                as_req_top = float(top_req_map.get(st, 0.0))
+                as_req_bot = float(bot_req_map.get(st, 0.0))
+
+                as_133_top = round(as_req_top * 1.33, 2)
+                as_133_bot = round(as_req_bot * 1.33, 2)
+
+                # Calculate provided rebar area drawn at station 'st'
+                extra_drawn_top = 0.0
+                for d in top_designs:
+                    if float(d["start"]) <= st <= float(d["end"]):
+                        extra_drawn_top += float(d.get("provided_area", self._bars_area(d.get("bars", []))))
+
+                extra_drawn_bot = 0.0
+                for d in bot_designs:
+                    if float(d["start"]) <= st <= float(d["end"]):
+                        extra_drawn_bot += float(d.get("provided_area", self._bars_area(d.get("bars", []))))
+
+                as_total_top = round(cont_top + extra_drawn_top, 2)
+                as_total_bot = round(cont_bot + extra_drawn_bot, 2)
+
+                rows.append({
+                    "Story": story,
+                    "StripObject": strip_obj,
+                    "Layer": layer,
+                    "Station": st,
+                    "GlobalX": gx,
+                    "GlobalY": gy,
+                    "As_req_TOP": as_req_top,
+                    "As_1.33_TOP": as_133_top,
+                    "As_cont_TOP": cont_top,
+                    "As_drawn_TOP": as_total_top,
+                    "As_req_BOT": as_req_bot,
+                    "As_1.33_BOT": as_133_bot,
+                    "As_cont_BOT": cont_bot,
+                    "As_drawn_BOT": as_total_bot,
+                })
+
+        return pd.DataFrame(rows)
+
     def export_etabs_slab_to_dxf(
         self,
         etabs,

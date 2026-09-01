@@ -301,3 +301,36 @@ def test_hook_length_calculated_from_max_bar_diameter():
     bars_mixed = [("phi16", 2), ("phi20", 1)]
     assert optimizer._get_max_bar_diameter(bars_mixed) == 20.0
 
+
+def test_generate_etabs_slab_summary_table():
+    class _MockDatabase:
+        def get_slab_rebars_for_drawing(self, **kwargs):
+            return pd.DataFrame(
+                {
+                    "Story": ["S1", "S1", "S1", "S1"],
+                    "StripObject": ["ST1", "ST1", "ST1", "ST1"],
+                    "Layer": ["A", "A", "A", "A"],
+                    "Station": [0.0, 4000.0, 0.0, 4000.0],
+                    "Face": ["TOP", "TOP", "BOT", "BOT"],
+                    "Area": [190.0, 260.0, 170.0, 240.0],
+                    "GlobalX": [0.0, 4.0, 0.0, 4.0],
+                    "GlobalY": [0.0, 0.0, 0.0, 0.0],
+                    "Status": ["OK", "OK", "OK", "OK"],
+                    "VArea": [0.0, 0.0, 0.0, 0.0],
+                }
+            )
+
+    optimizer = RebarOptimizer(params={"continuous_rebar_top": 157, "continuous_rebar_bot": 157})
+    bridge = optimizer.run_from_etabs_slab(database=_MockDatabase(), top_bottom="both")
+    summary_df = optimizer.generate_etabs_slab_summary_table(bridge)
+
+    assert not summary_df.empty
+    expected_cols = {
+        "Story", "StripObject", "Layer", "Station", "GlobalX", "GlobalY",
+        "As_req_TOP", "As_1.33_TOP", "As_cont_TOP", "As_drawn_TOP",
+        "As_req_BOT", "As_1.33_BOT", "As_cont_BOT", "As_drawn_BOT"
+    }
+    assert expected_cols.issubset(summary_df.columns)
+    assert np.isclose(summary_df.loc[0, "As_1.33_TOP"], round(190.0 * 1.33, 2))
+    assert summary_df.loc[0, "As_drawn_TOP"] >= 157.0
+
