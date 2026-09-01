@@ -399,6 +399,23 @@ class TestBeamClearSpan:
         # total=6000, deduct t2=500 at P0 and t2=700 at P1 → clear=5400
         np.testing.assert_allclose(span, 5400.0, atol=1.0)
 
+    def test_missing_remote_column_marks_beam_discontinuous(self):
+        etabs = MagicMock()
+        checker = JointShearChecker(etabs)
+        beam_df = pd.DataFrame([
+            {"UniqueName": "B1", "UniquePtI": "P0", "UniquePtJ": "P1"},
+        ])
+        col_df = pd.DataFrame([
+            {"UniqueName": "C0", "UniquePtI": "P0", "UniquePtJ": "P0"},
+        ])
+        points = {"P0": (0.0, 0.0, 0.0), "P1": (6000.0, 0.0, 0.0)}
+        dims = {"C0_SEC": _SectionDims("C0_SEC", b=500.0, h=500.0)}
+        checker.SapModel.FrameObj.GetSection.return_value = ("C0_SEC",)
+
+        assert checker._beam_clear_span(
+            "B1", beam_df, col_df, points, "P0", dims["C0_SEC"], 2, dims
+        ) == 0.0
+
 
 # ============================================================================
 # Tests: column height helpers

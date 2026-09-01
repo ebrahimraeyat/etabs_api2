@@ -742,11 +742,12 @@ class JointShearChecker:
                 remote_depths.append(self._column_depth_in_axis(remote_dims, axis))
         if not remote_depths:
             logger.warning(
-                "Beam %s remote support at point %s has no usable column section; skipping joint check.",
+                "Beam %s remote support at point %s has no usable column section; "
+                "treating the beam as discontinuous.",
                 beam_name,
                 remote_pt,
             )
-            return None
+            return 0.0
 
         xi, yi, zi = pt_xyz[row["UniquePtI"]]
         xj, yj, zj = pt_xyz[row["UniquePtJ"]]
