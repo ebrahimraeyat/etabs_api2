@@ -261,7 +261,8 @@ runs immediately after ETABS result collection. The optimization-level
 
 ## Slab Rebar Optimization & Detailing
 
-`rebars.optimizer` converts ETABS slab design strip demand into constructible rebar layouts, applying 2D boundary checks, 90° hook assignment, and effective depth ($d = h_{\text{slab}} - 25\text{ mm}$) rules.
+Install the detailing dependencies with `pip install "etabs_api[rebars]"`.
+`rebars.optimizer` converts ETABS slab design strip demand into constructible rebar layouts, applying 2D boundary checks, 90° hook assignment, and effective depth ($d = h_{\text{slab}} - 25\text{ mm}$) rules. The DXF export unions each story's slab and beam footprints; enclosed uncovered regions are treated as openings even when no ETABS opening object is defined.
 
 ```python
 from pathlib import Path

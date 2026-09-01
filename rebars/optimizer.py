@@ -569,17 +569,24 @@ class RebarOptimizer:
         xy_func = strip_geometry.get("xy_func")
 
         has_2d_polys = bool(slab_polys or opening_polys or keepout_polys) and callable(xy_func)
+        if has_2d_polys and self.params.auto_hook_at_boundary:
+            regions = self._split_regions_at_geometry(
+                regions,
+                slab_polys=slab_polys,
+                opening_polys=opening_polys,
+                xy_func=xy_func,
+            )
 
         for r in regions:
             shape = "Straight"
             length = r["end"] - r["start"]
-            hook_start = False
-            hook_end = False
+            hook_start = bool(r.pop("_geometry_hook_start", False))
+            hook_end = bool(r.pop("_geometry_hook_end", False))
 
             if has_2d_polys and self.params.auto_hook_at_boundary:
                 start_station = float(r["start"])
                 end_station = float(r["end"])
-                hook_start, adjusted_start = self._boundary_hook_station(
+                boundary_hook_start, adjusted_start = self._boundary_hook_station(
                     station=start_station,
                     direction=-1.0,
                     slab_polys=slab_polys,
@@ -587,7 +594,7 @@ class RebarOptimizer:
                     keepout_polys=keepout_polys,
                     xy_func=xy_func,
                 )
-                hook_end, adjusted_end = self._boundary_hook_station(
+                boundary_hook_end, adjusted_end = self._boundary_hook_station(
                     station=end_station,
                     direction=1.0,
                     slab_polys=slab_polys,
@@ -595,6 +602,8 @@ class RebarOptimizer:
                     keepout_polys=keepout_polys,
                     xy_func=xy_func,
                 )
+                hook_start = hook_start or boundary_hook_start
+                hook_end = hook_end or boundary_hook_end
 
                 if adjusted_start is not None and adjusted_start < float(r["end"]):
                     r["start"] = adjusted_start
@@ -632,6 +641,102 @@ class RebarOptimizer:
             r["hook_end"] = hook_end
 
         return regions
+
+    def _split_regions_at_geometry(
+        self,
+        regions: List[dict],
+        slab_polys,
+        opening_polys,
+        xy_func,
+    ) -> List[dict]:
+        """Remove portions of regions that pass outside slabs or through openings."""
+        split_regions: List[dict] = []
+        cover = max(0.0, float(self.params.cover))
+        for region in regions:
+            start = float(region["start"])
+            end = float(region["end"])
+            if end <= start:
+                continue
+            sample_count = max(1, int(math.ceil((end - start) / 25.0)))
+            stations = np.linspace(start, end, sample_count + 1)
+            blocked = [
+                self._violates_rebar_geometry(
+                    xy_func(float(station)), slab_polys, opening_polys, []
+                )
+                for station in stations
+            ]
+
+            interval_start = start if not blocked[0] else None
+            blocked_before = bool(blocked[0])
+            for index in range(1, len(stations)):
+                previous_station = float(stations[index - 1])
+                current_station = float(stations[index])
+                if blocked[index] == blocked[index - 1]:
+                    continue
+
+                if blocked[index]:
+                    boundary = self._bisect_geometry_violation(
+                        valid_station=previous_station,
+                        invalid_station=current_station,
+                        slab_polys=slab_polys,
+                        opening_polys=opening_polys,
+                        keepout_polys=[],
+                        xy_func=xy_func,
+                    )
+                    if interval_start is not None:
+                        self._append_geometry_interval(
+                            split_regions,
+                            region,
+                            interval_start + (cover if blocked_before else 0.0),
+                            boundary - cover,
+                            hook_start=blocked_before,
+                            hook_end=True,
+                        )
+                    interval_start = None
+                else:
+                    boundary = self._bisect_geometry_violation(
+                        valid_station=current_station,
+                        invalid_station=previous_station,
+                        slab_polys=slab_polys,
+                        opening_polys=opening_polys,
+                        keepout_polys=[],
+                        xy_func=xy_func,
+                    )
+                    interval_start = boundary
+                    blocked_before = True
+
+            if interval_start is not None:
+                self._append_geometry_interval(
+                    split_regions,
+                    region,
+                    interval_start + (cover if blocked_before else 0.0),
+                    end - (cover if blocked[-1] else 0.0),
+                    hook_start=blocked_before,
+                    hook_end=bool(blocked[-1]),
+                )
+        return split_regions
+
+    @staticmethod
+    def _append_geometry_interval(
+        output: List[dict],
+        region: dict,
+        start: float,
+        end: float,
+        hook_start: bool,
+        hook_end: bool,
+    ) -> None:
+        if end <= start:
+            return
+        output.append(
+            {
+                **region,
+                "start": float(start),
+                "end": float(end),
+                "length": float(end - start),
+                "_geometry_hook_start": hook_start,
+                "_geometry_hook_end": hook_end,
+            }
+        )
 
     def _boundary_hook_station(
         self,

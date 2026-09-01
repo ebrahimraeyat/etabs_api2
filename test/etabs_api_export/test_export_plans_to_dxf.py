@@ -195,6 +195,64 @@ def test_export_to_dxf_slab_rebars_adds_story_beam_geometry_for_hooks(tmp_path):
     assert out.exists()
 
 
+def test_story_geometry_infers_opening_from_missing_floor_and_beam_area():
+    pytest.importorskip("shapely")
+
+    class _MockFrameObj:
+        def get_beams_columns_on_stories(self):
+            return {"S1": ([], [])}
+
+    class _MockArea:
+        def get_points_coordinate_of_all_areas(self, type_='floor'):
+            if type_ == 'opening':
+                return {}
+            return {
+                'F1': [(0, 0), (10000, 0), (10000, 4000), (0, 4000)],
+                'F2': [(0, 6000), (10000, 6000), (10000, 10000), (0, 10000)],
+                'F3': [(0, 4000), (4000, 4000), (4000, 6000), (0, 6000)],
+                'F4': [(6000, 4000), (10000, 4000), (10000, 6000), (6000, 6000)],
+            }
+
+        def get_label_from_name(self, name):
+            return name, 'S1'
+
+    mock_etabs = type(
+        '_MockEtabs',
+        (),
+        {'frame_obj': _MockFrameObj(), 'area': _MockArea()},
+    )()
+
+    geometry = export_plans_to_dxf._build_slab_rebar_story_geometry(mock_etabs)
+
+    story_geometry = geometry['by_story']['S1']
+    assert len(story_geometry['slab_polygons']) == 4
+    assert len(story_geometry['opening_polygons']) == 1
+    opening = story_geometry['opening_polygons'][0]
+    assert min(x for x, _ in opening) == pytest.approx(4000.0)
+    assert max(x for x, _ in opening) == pytest.approx(6000.0)
+    assert min(y for _, y in opening) == pytest.approx(4000.0)
+    assert max(y for _, y in opening) == pytest.approx(6000.0)
+
+
+def test_inferred_openings_exclude_exterior_gaps_and_beam_footprints():
+    pytest.importorskip("shapely")
+    slabs_around_void = [
+        [(0, 0), (10000, 0), (10000, 4000), (0, 4000)],
+        [(0, 6000), (10000, 6000), (10000, 10000), (0, 10000)],
+        [(0, 4000), (4000, 4000), (4000, 6000), (0, 6000)],
+        [(6000, 4000), (10000, 4000), (10000, 6000), (6000, 6000)],
+    ]
+    beam = [[(4900, 4000), (5100, 4000), (5100, 6000), (4900, 6000)]]
+
+    openings = export_plans_to_dxf._infer_opening_polygons(slabs_around_void, beam)
+
+    assert len(openings) == 2
+    assert all(not any(4900 < x < 5100 for x, _ in opening) for opening in openings)
+
+    slabs_with_exterior_gap = slabs_around_void[:-1]
+    assert export_plans_to_dxf._infer_opening_polygons(slabs_with_exterior_gap, []) == []
+
+
 def test_export_steel_frame_plan_to_dxf_mock(tmp_path):
     pytest.importorskip("ezdxf")
 

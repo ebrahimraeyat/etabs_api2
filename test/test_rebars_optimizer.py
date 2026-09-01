@@ -314,6 +314,31 @@ def test_beam_keepout_hook_uses_cover_before_beam_after_development_extension():
     assert assigned[0]["length"] == pytest.approx(3975.0, abs=1e-3)
 
 
+def test_rebar_crossing_opening_is_split_at_both_opening_edges():
+    from rebars.optimizer import RebarOptimizer
+
+    optimizer = RebarOptimizer(params={"auto_hook_at_boundary": True, "d_effective": 400.0, "cover": 25.0})
+    regions = [{"start": 1000.0, "end": 9000.0, "length": 8000.0, "peak_value": 200.0}]
+    opening = [(4000.0, -500.0), (6000.0, -500.0), (6000.0, 500.0), (4000.0, 500.0)]
+
+    assigned = optimizer.assign_shapes(
+        regions,
+        {
+            "length": 10000.0,
+            "opening_polygons": [opening],
+            "xy_func": lambda station: (float(station), 0.0),
+        },
+    )
+
+    assert len(assigned) == 2
+    assert assigned[0]["start"] == pytest.approx(1000.0)
+    assert assigned[0]["end"] == pytest.approx(3975.0, abs=1e-3)
+    assert assigned[0]["hook_end"] is True
+    assert assigned[1]["start"] == pytest.approx(6025.0, abs=1e-3)
+    assert assigned[1]["end"] == pytest.approx(9000.0)
+    assert assigned[1]["hook_start"] is True
+
+
 def test_hook_length_calculated_from_max_bar_diameter():
     optimizer = RebarOptimizer()
     # Single bar diameter phi16 -> 12 * 16 = 192 mm

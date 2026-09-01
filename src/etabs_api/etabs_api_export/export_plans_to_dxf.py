@@ -378,13 +378,14 @@ def _merge_strip_geometry(auto_geometry: dict, user_geometry: Optional[dict]) ->
 
 
 def _build_slab_rebar_story_geometry(etabs, stories: Optional[Sequence[str]] = None) -> dict:
+    story_filter = set(stories) if stories else None
+    by_story = {}
+
     try:
         beam_columns = etabs.frame_obj.get_beams_columns_on_stories()
     except Exception:
-        return {}
+        beam_columns = {}
 
-    story_filter = set(stories) if stories else None
-    by_story = {}
     for story, ret in beam_columns.items():
         if story_filter is not None and story not in story_filter:
             continue
@@ -413,8 +414,83 @@ def _build_slab_rebar_story_geometry(etabs, stories: Optional[Sequence[str]] = N
             angle = math.degrees(math.atan2(float(y2) - float(y1), float(x2) - float(x1)))
             polygons.append(convert_5point_to_8point(cx, cy, length, width, a_=angle))
         if polygons:
-            by_story[story] = {'beam_polygons': polygons}
+            by_story.setdefault(story, {})['beam_polygons'] = polygons
+
+    area = getattr(etabs, 'area', None)
+    if area is not None:
+        floor_polygons = _get_area_polygons_by_story(area, 'floor', story_filter)
+        explicit_openings = _get_area_polygons_by_story(area, 'opening', story_filter)
+        for story, polygons in floor_polygons.items():
+            by_story.setdefault(story, {})['slab_polygons'] = polygons
+        for story in set(floor_polygons) | set(explicit_openings):
+            story_geometry = by_story.setdefault(story, {})
+            inferred = _infer_opening_polygons(
+                floor_polygons.get(story, []),
+                story_geometry.get('beam_polygons', []),
+            )
+            openings = [*explicit_openings.get(story, []), *inferred]
+            if openings:
+                story_geometry['opening_polygons'] = openings
     return {'by_story': by_story} if by_story else {}
+
+
+def _get_area_polygons_by_story(area, area_type: str, story_filter: Optional[set] = None) -> dict:
+    try:
+        area_polygons = area.get_points_coordinate_of_all_areas(type_=area_type)
+    except Exception:
+        return {}
+
+    by_story = {}
+    for name, polygon in area_polygons.items():
+        if len(polygon) < 3:
+            continue
+        try:
+            _, story = area.get_label_from_name(name)
+        except Exception:
+            continue
+        if story_filter is not None and story not in story_filter:
+            continue
+        by_story.setdefault(story, []).append(
+            [(float(x), float(y)) for x, y in polygon]
+        )
+    return by_story
+
+
+def _infer_opening_polygons(slab_polygons, beam_polygons) -> list:
+    occupied_polygons = [*slab_polygons, *beam_polygons]
+    if not occupied_polygons:
+        return []
+    try:
+        from shapely.geometry import Polygon
+        from shapely.ops import unary_union
+    except ImportError as exc:
+        raise ImportError(
+            "Install shapely to infer slab openings from floor and beam geometry "
+            "(pip install etabs-api[rebars] or pip install shapely)."
+        ) from exc
+
+    shapes = []
+    for points in occupied_polygons:
+        if len(points) < 3:
+            continue
+        shape = Polygon(points)
+        if not shape.is_valid:
+            shape = shape.buffer(0)
+        if not shape.is_empty:
+            shapes.append(shape)
+    if not shapes:
+        return []
+
+    occupied = unary_union(shapes)
+    polygons = list(occupied.geoms) if occupied.geom_type == 'MultiPolygon' else [occupied]
+    openings = []
+    for polygon in polygons:
+        openings.extend(
+            [(float(x), float(y)) for x, y in interior.coords[:-1]]
+            for interior in polygon.interiors
+            if len(interior.coords) >= 4
+        )
+    return openings
 
 
 def _add_slab_story_note(msp, story: str, level: float, x: float, y: float, label: str = 'Slab reinforcement'):

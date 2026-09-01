@@ -42,6 +42,7 @@ dxf = [
 rebars = [
     "matplotlib",
     "ezdxf",
+    "shapely",
 ]
 optimization = [
     "lightgbm>=4.0",
