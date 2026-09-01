@@ -1277,7 +1277,7 @@ class RebarOptimizer:
         bot_color: int = 3,
         story_note_label: str = "Slab reinforcement",
         draw_floor_plan: bool = True,
-    ) -> None:
+    ) -> int:
         """Export slab-strip optimizer layouts (from ETABS bridge) to one DXF.
 
         Args:
@@ -1285,6 +1285,9 @@ class RebarOptimizer:
             bridge_result: Output of ``run_from_etabs_slab``.
             output_path: Target DXF path.
             solution_key: Preferred solution key, e.g. ``knee_point``.
+
+        Returns:
+            Number of slab rebar polylines written to the DXF modelspace.
         """
         try:
             import ezdxf
@@ -1560,6 +1563,7 @@ class RebarOptimizer:
         tail = out_path.read_bytes()[-2048:]
         if b"ENDSEC" not in tail or b"EOF" not in tail:
             raise IOError(f"DXF save verification failed: ENDSEC/EOF missing in {out_path}")
+        return drawn_region_count
 
     def run(self, excel_path: str) -> dict:
         """Compatibility placeholder for original API shape.

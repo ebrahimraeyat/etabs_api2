@@ -7,6 +7,7 @@ from typing import List, Iterable, Union, Optional, Sequence
 import numpy as np
 import matplotlib.pyplot as plt
 
+from ..geometry import detect_enclosed_voids
 from etabs_api.python_functions import get_temp_filepath, open_file
 
 # try:
@@ -348,7 +349,7 @@ def export_to_dxf_slab_rebars(
         statuses=statuses,
         strip_geometry=resolved_strip_geometry,
     )
-    optimizer.export_etabs_slab_to_dxf(
+    drawn_region_count = optimizer.export_etabs_slab_to_dxf(
         etabs=etabs,
         bridge_result=bridge,
         output_path=str(filename),
@@ -359,6 +360,7 @@ def export_to_dxf_slab_rebars(
         draw_floor_plan=draw_floor_plan,
     )
     bridge['dxf_output_path'] = filename
+    bridge['dxf_drawn_region_count'] = drawn_region_count
     if Open_file:
         open_file(filename=filename)
     return bridge
@@ -418,19 +420,25 @@ def _build_slab_rebar_story_geometry(etabs, stories: Optional[Sequence[str]] = N
 
     area = getattr(etabs, 'area', None)
     if area is not None:
-        floor_polygons = _get_area_polygons_by_story(area, 'floor', story_filter)
+        slab_area_names = _get_structural_slab_area_names(etabs)
+        floor_polygons = _get_area_polygons_by_story(area, 'floor', story_filter, include_names=slab_area_names)
+        wall_polygons = _get_area_polygons_by_story(area, 'wall', story_filter)
         explicit_openings = _get_area_polygons_by_story(area, 'opening', story_filter)
         for story, polygons in floor_polygons.items():
             by_story.setdefault(story, {})['slab_polygons'] = polygons
-        for story in set(floor_polygons) | set(explicit_openings):
+        for story, polygons in wall_polygons.items():
             story_geometry = by_story.setdefault(story, {})
-            perimeter_polygon = _get_story_perimeter_polygon(etabs, story)
-            if perimeter_polygon:
-                story_geometry['perimeter_polygons'] = [perimeter_polygon]
+            story_geometry['wall_polygons'] = polygons
+            story_geometry['keepout_polygons'] = [
+                *story_geometry.get('keepout_polygons', []),
+                *polygons,
+            ]
+        for story in set(by_story) | set(floor_polygons) | set(wall_polygons) | set(explicit_openings):
+            story_geometry = by_story.setdefault(story, {})
             inferred = _infer_opening_polygons(
                 floor_polygons.get(story, []),
                 story_geometry.get('beam_polygons', []),
-                story_geometry.get('perimeter_polygons'),
+                wall_polygons.get(story, []),
             )
             openings = [*explicit_openings.get(story, []), *inferred]
             if openings:
@@ -438,7 +446,26 @@ def _build_slab_rebar_story_geometry(etabs, stories: Optional[Sequence[str]] = N
     return {'by_story': by_story} if by_story else {}
 
 
-def _get_area_polygons_by_story(area, area_type: str, story_filter: Optional[set] = None) -> dict:
+def _get_structural_slab_area_names(etabs) -> Optional[set]:
+    database = getattr(etabs, 'database', None)
+    if database is None or not hasattr(database, 'read'):
+        return None
+    try:
+        df = database.read("Area Assignments - Section Properties", to_dataframe=True)
+    except Exception:
+        return None
+    if df is None or not hasattr(df, 'columns'):
+        return None
+    name_col = next((col for col in ('UniqueName', 'Name', 'Area') if col in df.columns), None)
+    prop_type_col = next((col for col in ('PropType', 'PropertyType', 'Type') if col in df.columns), None)
+    if name_col is None or prop_type_col is None:
+        return None
+    empty_types = {'', 'none', 'null', 'opening'}
+    valid = df[~df[prop_type_col].astype(str).str.strip().str.lower().isin(empty_types)]
+    return {str(name) for name in valid[name_col].dropna()}
+
+
+def _get_area_polygons_by_story(area, area_type: str, story_filter: Optional[set] = None, include_names: Optional[set] = None) -> dict:
     try:
         area_polygons = area.get_points_coordinate_of_all_areas(type_=area_type)
     except Exception:
@@ -446,6 +473,8 @@ def _get_area_polygons_by_story(area, area_type: str, story_filter: Optional[set
 
     by_story = {}
     for name, polygon in area_polygons.items():
+        if include_names is not None and str(name) not in include_names:
+            continue
         if len(polygon) < 3:
             continue
         try:
@@ -460,80 +489,17 @@ def _get_area_polygons_by_story(area, area_type: str, story_filter: Optional[set
     return by_story
 
 
-def _get_story_perimeter_polygon(etabs, story: str) -> Optional[list]:
-    story_obj = getattr(etabs, 'story', None)
-    if story_obj is None or not hasattr(story_obj, 'get_story_boundbox'):
-        return None
-    try:
-        xmin, ymin, xmax, ymax = story_obj.get_story_boundbox(story, len_unit='mm')
-    except Exception:
-        return None
-    xmin = float(xmin)
-    ymin = float(ymin)
-    xmax = float(xmax)
-    ymax = float(ymax)
-    if xmax <= xmin or ymax <= ymin:
-        return None
-    return [(xmin, ymin), (xmax, ymin), (xmax, ymax), (xmin, ymax)]
-
-
-def _infer_opening_polygons(slab_polygons, beam_polygons, perimeter_polygons=None) -> list:
-    occupied_polygons = [*slab_polygons, *beam_polygons]
-    if not occupied_polygons:
-        return []
-    try:
-        from shapely.geometry import Polygon
-        from shapely.ops import unary_union
-    except ImportError as exc:
-        raise ImportError(
-            "Install shapely to infer slab openings from floor and beam geometry "
-            "(pip install etabs-api[rebars] or pip install shapely)."
-        ) from exc
-
-    shapes = _make_shapely_polygons(occupied_polygons, Polygon)
-    if not shapes:
-        return []
-
-    occupied = unary_union(shapes)
-    perimeters = _make_shapely_polygons(perimeter_polygons or [], Polygon)
-    if perimeters:
-        void_geometry = unary_union(perimeters).difference(occupied)
-        return [
-            [(float(x), float(y)) for x, y in polygon.exterior.coords[:-1]]
-            for polygon in _iter_shapely_polygons(void_geometry)
-            if polygon.area > 1e-6 and len(polygon.exterior.coords) >= 4
-        ]
-
-    openings = []
-    for polygon in _iter_shapely_polygons(occupied):
-        openings.extend(
-            [(float(x), float(y)) for x, y in interior.coords[:-1]]
-            for interior in polygon.interiors
-            if len(interior.coords) >= 4
-        )
-    return openings
-
-
-def _make_shapely_polygons(polygons, polygon_class) -> list:
-    shapes = []
-    for points in polygons:
-        if len(points) < 3:
-            continue
-        shape = polygon_class(points)
-        if not shape.is_valid:
-            shape = shape.buffer(0)
-        shapes.extend(_iter_shapely_polygons(shape))
-    return [shape for shape in shapes if not shape.is_empty and shape.area > 1e-6]
-
-
-def _iter_shapely_polygons(geometry):
-    if geometry.is_empty:
-        return
-    if geometry.geom_type == 'Polygon':
-        yield geometry
-    elif hasattr(geometry, 'geoms'):
-        for item in geometry.geoms:
-            yield from _iter_shapely_polygons(item)
+def _infer_opening_polygons(slab_polygons, beam_polygons, wall_polygons=None, **kwargs) -> list:
+    occupied_polygons = [
+        *(slab_polygons or []),
+        *(beam_polygons or []),
+        *(wall_polygons or []),
+    ]
+    return detect_enclosed_voids(
+        occupied_polygons,
+        gap_tolerance=float(kwargs.get('gap_tolerance', 1.0)),
+        min_area=float(kwargs.get('min_area', 1e-6)),
+    )
 
 
 def _add_slab_story_note(msp, story: str, level: float, x: float, y: float, label: str = 'Slab reinforcement'):
