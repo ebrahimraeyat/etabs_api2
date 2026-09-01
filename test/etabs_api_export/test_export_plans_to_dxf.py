@@ -137,6 +137,64 @@ def test_export_to_dxf_slab_rebars_uses_temp_when_filename_omitted(tmp_path, mon
     assert out.stat().st_size > 0
 
 
+def test_export_to_dxf_slab_rebars_adds_story_beam_geometry_for_hooks(tmp_path):
+    pytest.importorskip("ezdxf")
+
+    class _MockStory:
+        def storyname_and_levels(self):
+            return {"S1": 0.0}
+
+    class _MockFrameObj:
+        def get_beams_columns_on_stories(self):
+            return {"S1": (["B1"], [])}
+
+        def get_xy_of_frame_points(self, name):
+            return (5000.0, 0.0, 6000.0, 0.0)
+
+        def get_section_type_and_geometry(self, names):
+            return {name: {"b": 1000.0, "d": 500.0} for name in names}
+
+    class _MockDatabase:
+        def get_slab_rebars_for_drawing(self, **kwargs):
+            return pd.DataFrame(
+                {
+                    'Story': ['S1', 'S1'],
+                    'StripObject': ['ST1', 'ST1'],
+                    'Layer': ['A', 'A'],
+                    'Station': [0.0, 4800.0],
+                    'Face': ['TOP', 'TOP'],
+                    'Area': [260.0, 260.0],
+                    'GlobalX': [0.0, 4800.0],
+                    'GlobalY': [0.0, 0.0],
+                    'Status': ['OK', 'OK'],
+                    'VArea': [0.0, 0.0],
+                }
+            )
+
+    class _MockEtabs:
+        def __init__(self):
+            self.story = _MockStory()
+            self.frame_obj = _MockFrameObj()
+            self.database = _MockDatabase()
+
+        def set_current_unit(self, force, length):
+            return None
+
+    out = tmp_path / 'slab_rebars_beam_hooks.dxf'
+    bridge = export_plans_to_dxf.export_to_dxf_slab_rebars(
+        etabs=_MockEtabs(),
+        filename=out,
+        top_bottom='top',
+        optimizer_params={'d_effective': 400.0, 'cover': 25.0},
+        draw_floor_plan=False,
+    )
+
+    regions = bridge['strips'][('S1', 'ST1', 'A')]['top']['regions']
+    assert regions[0]['hook_end'] is True
+    assert regions[0]['end'] == pytest.approx(4975.0, abs=1e-3)
+    assert out.exists()
+
+
 def test_export_steel_frame_plan_to_dxf_mock(tmp_path):
     pytest.importorskip("ezdxf")
 

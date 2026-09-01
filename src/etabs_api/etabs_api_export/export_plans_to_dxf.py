@@ -313,6 +313,7 @@ def export_to_dxf_slab_rebars(
     bot_color: int = 3,
     story_note_label: str = 'Slab reinforcement',
     draw_floor_plan: bool = True,
+    strip_geometry: Optional[dict] = None,
 ):
     """Export slab strip rebars to DXF using ETABS design table data.
 
@@ -327,6 +328,16 @@ def export_to_dxf_slab_rebars(
         filename = get_temp_filepath(suffix='dxf', filename='slab_rebars_detailing', random=True)
     filename = Path(filename)
 
+    try:
+        etabs.set_current_unit('N', 'mm')
+    except Exception:
+        pass
+
+    resolved_strip_geometry = _merge_strip_geometry(
+        _build_slab_rebar_story_geometry(etabs, stories=stories),
+        strip_geometry,
+    )
+
     optimizer = RebarOptimizer(params=(optimizer_params or {}))
     bridge = optimizer.run_from_etabs_slab(
         database=etabs.database,
@@ -335,6 +346,7 @@ def export_to_dxf_slab_rebars(
         layers=layers,
         top_bottom=top_bottom,
         statuses=statuses,
+        strip_geometry=resolved_strip_geometry,
     )
     optimizer.export_etabs_slab_to_dxf(
         etabs=etabs,
@@ -350,6 +362,59 @@ def export_to_dxf_slab_rebars(
     if Open_file:
         open_file(filename=filename)
     return bridge
+
+
+def _merge_strip_geometry(auto_geometry: dict, user_geometry: Optional[dict]) -> dict:
+    merged = dict(auto_geometry or {})
+    if not user_geometry:
+        return merged
+
+    user_by_story = dict(user_geometry.get('by_story') or {})
+    auto_by_story = dict(merged.get('by_story') or {})
+    auto_by_story.update(user_by_story)
+    merged.update(user_geometry)
+    merged['by_story'] = auto_by_story
+    return merged
+
+
+def _build_slab_rebar_story_geometry(etabs, stories: Optional[Sequence[str]] = None) -> dict:
+    try:
+        beam_columns = etabs.frame_obj.get_beams_columns_on_stories()
+    except Exception:
+        return {}
+
+    story_filter = set(stories) if stories else None
+    by_story = {}
+    for story, ret in beam_columns.items():
+        if story_filter is not None and story not in story_filter:
+            continue
+        beams = ret[0] if ret else []
+        if not beams:
+            continue
+        try:
+            beam_props = etabs.frame_obj.get_section_type_and_geometry(beams)
+        except Exception:
+            beam_props = {}
+        polygons = []
+        for name in beams:
+            props = beam_props.get(name) or {}
+            width = float(props.get('b', 0.0) or 0.0)
+            if width <= 0.0:
+                continue
+            try:
+                x1, y1, x2, y2 = etabs.frame_obj.get_xy_of_frame_points(name)
+            except Exception:
+                continue
+            length = math.hypot(float(x2) - float(x1), float(y2) - float(y1))
+            if length <= 1e-9:
+                continue
+            cx = (float(x1) + float(x2)) / 2.0
+            cy = (float(y1) + float(y2)) / 2.0
+            angle = math.degrees(math.atan2(float(y2) - float(y1), float(x2) - float(x1)))
+            polygons.append(convert_5point_to_8point(cx, cy, length, width, a_=angle))
+        if polygons:
+            by_story[story] = {'beam_polygons': polygons}
+    return {'by_story': by_story} if by_story else {}
 
 
 def _add_slab_story_note(msp, story: str, level: float, x: float, y: float, label: str = 'Slab reinforcement'):

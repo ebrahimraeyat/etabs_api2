@@ -182,6 +182,16 @@ def is_point_outside_slab(
     return False
 
 
+def is_point_inside_any_polygon_2d(
+    pt_xy: Tuple[float, float],
+    polygons: Optional[Sequence[Sequence[Tuple[float, float]]]] = None,
+) -> bool:
+    """Check if a 2D point lies inside any polygon in a collection."""
+    if not polygons:
+        return False
+    return any(point_in_polygon_2d(pt_xy, poly) for poly in polygons if len(poly) >= 3)
+
+
 class RebarOptimizer:
     """Convert required strip reinforcement envelope into executable bar pieces."""
 
@@ -542,6 +552,8 @@ class RebarOptimizer:
                 - openings: list of (start, end) opening spans
                 - slab_polygons: list of 2D polygon vertex lists for outer slab boundaries
                 - opening_polygons: list of 2D polygon vertex lists for openings/voids
+                - beam_polygons: list of 2D beam footprint polygon vertex lists
+                - keepout_polygons: list of additional no-go polygon vertex lists
                 - xy_func: callable function mapping station -> (X, Y) global coordinate
 
         Returns:
@@ -552,9 +564,11 @@ class RebarOptimizer:
         openings = strip_geometry.get("openings", [])
         slab_polys = strip_geometry.get("slab_polygons")
         opening_polys = strip_geometry.get("opening_polygons")
+        beam_polys = strip_geometry.get("beam_polygons") or []
+        keepout_polys = list(strip_geometry.get("keepout_polygons") or []) + list(beam_polys)
         xy_func = strip_geometry.get("xy_func")
 
-        has_2d_polys = bool(slab_polys or opening_polys) and callable(xy_func)
+        has_2d_polys = bool(slab_polys or opening_polys or keepout_polys) and callable(xy_func)
 
         for r in regions:
             shape = "Straight"
@@ -563,10 +577,30 @@ class RebarOptimizer:
             hook_end = False
 
             if has_2d_polys and self.params.auto_hook_at_boundary:
-                pt_start = xy_func(float(r["start"]))
-                pt_end = xy_func(float(r["end"]))
-                hook_start = is_point_outside_slab(pt_start, slab_polys, opening_polys)
-                hook_end = is_point_outside_slab(pt_end, slab_polys, opening_polys)
+                start_station = float(r["start"])
+                end_station = float(r["end"])
+                hook_start, adjusted_start = self._boundary_hook_station(
+                    station=start_station,
+                    direction=-1.0,
+                    slab_polys=slab_polys,
+                    opening_polys=opening_polys,
+                    keepout_polys=keepout_polys,
+                    xy_func=xy_func,
+                )
+                hook_end, adjusted_end = self._boundary_hook_station(
+                    station=end_station,
+                    direction=1.0,
+                    slab_polys=slab_polys,
+                    opening_polys=opening_polys,
+                    keepout_polys=keepout_polys,
+                    xy_func=xy_func,
+                )
+
+                if adjusted_start is not None and adjusted_start < float(r["end"]):
+                    r["start"] = adjusted_start
+                if adjusted_end is not None and adjusted_end > float(r["start"]):
+                    r["end"] = adjusted_end
+                r["length"] = float(r["end"] - r["start"])
 
                 if hook_start and hook_end:
                     shape = "U-shape"
@@ -598,6 +632,75 @@ class RebarOptimizer:
             r["hook_end"] = hook_end
 
         return regions
+
+    def _boundary_hook_station(
+        self,
+        station: float,
+        direction: float,
+        slab_polys,
+        opening_polys,
+        keepout_polys,
+        xy_func,
+    ) -> Tuple[bool, Optional[float]]:
+        """Find whether development beyond a station violates slab/beam geometry."""
+        pt = xy_func(float(station))
+        if self._violates_rebar_geometry(pt, slab_polys, opening_polys, keepout_polys):
+            return True, None
+
+        development = float(self.params.d_effective or 0.0)
+        if development <= 0.0:
+            return False, None
+
+        sign = 1.0 if direction >= 0.0 else -1.0
+        previous_station = float(station)
+        step_count = max(4, min(80, int(math.ceil(development / 50.0))))
+        blocked_station = None
+        for i in range(1, step_count + 1):
+            current_station = float(station) + sign * development * i / step_count
+            current_pt = xy_func(current_station)
+            if self._violates_rebar_geometry(current_pt, slab_polys, opening_polys, keepout_polys):
+                blocked_station = self._bisect_geometry_violation(
+                    valid_station=previous_station,
+                    invalid_station=current_station,
+                    slab_polys=slab_polys,
+                    opening_polys=opening_polys,
+                    keepout_polys=keepout_polys,
+                    xy_func=xy_func,
+                )
+                break
+            previous_station = current_station
+
+        if blocked_station is None:
+            return False, None
+
+        cover = max(0.0, float(self.params.cover))
+        adjusted_station = blocked_station - sign * cover
+        return True, adjusted_station
+
+    def _bisect_geometry_violation(
+        self,
+        valid_station: float,
+        invalid_station: float,
+        slab_polys,
+        opening_polys,
+        keepout_polys,
+        xy_func,
+    ) -> float:
+        """Approximate the first station where geometry becomes invalid."""
+        low = float(valid_station)
+        high = float(invalid_station)
+        for _ in range(24):
+            mid = (low + high) / 2.0
+            pt = xy_func(mid)
+            if self._violates_rebar_geometry(pt, slab_polys, opening_polys, keepout_polys):
+                high = mid
+            else:
+                low = mid
+        return high
+
+    @staticmethod
+    def _violates_rebar_geometry(pt_xy, slab_polys, opening_polys, keepout_polys) -> bool:
+        return is_point_outside_slab(pt_xy, slab_polys, opening_polys) or is_point_inside_any_polygon_2d(pt_xy, keepout_polys)
 
     def score_constructability(self, designs: List[dict]) -> Dict[str, float]:
         """Return market-practice constructability breakdown for a layout.
@@ -744,7 +847,7 @@ class RebarOptimizer:
                 "(pip install etabs-api[dxf] or pip install ezdxf)."
             ) from exc
 
-        doc = ezdxf.new("R2010")
+        doc = ezdxf.new("R2010")  # type: ignore[attr-defined]
         msp = doc.modelspace()
 
         if "REBAR_TOP" not in doc.layers:
@@ -867,15 +970,71 @@ class RebarOptimizer:
             required_top = [float(top_map.get(s, 0.0)) for s in stations]
             required_bot = [float(bot_map.get(s, 0.0)) for s in stations]
             strip_name = f"{story}|{strip_obj}|{layer}"
+            group_strip_geometry = self._strip_geometry_for_group(strip_geometry, story, strip_obj, layer, grp)
             strip_results[(story, strip_obj, layer)] = self.run_from_arrays(
                 stations=stations,
                 required_top=required_top,
                 required_bot=required_bot,
                 strip_name=strip_name,
-                strip_geometry=strip_geometry,
+                strip_geometry=group_strip_geometry,
             )
 
         return {"input": df, "strips": strip_results}
+
+    def _strip_geometry_for_group(self, strip_geometry, story, strip_obj, layer, grp) -> Optional[dict]:
+        if strip_geometry is None:
+            geometry = {}
+        elif callable(strip_geometry):
+            resolved_geometry = strip_geometry(story, strip_obj, layer, grp.copy()) or {}
+            geometry = dict(resolved_geometry) if isinstance(resolved_geometry, dict) else {}
+        elif isinstance(strip_geometry, dict):
+            geometry = dict(strip_geometry)
+            by_story = geometry.pop("by_story", None) or {}
+            if story in by_story:
+                geometry.update(by_story[story])
+            by_strip = geometry.pop("by_strip", None) or {}
+            for key in ((story, strip_obj, layer), (story, strip_obj), strip_obj):
+                if key in by_strip:
+                    geometry.update(by_strip[key])
+                    break
+        else:
+            return None
+
+        if "xy_func" not in geometry:
+            xy_func = self._xy_func_from_group(grp)
+            if xy_func is not None:
+                geometry["xy_func"] = xy_func
+        return geometry or None
+
+    @staticmethod
+    def _xy_func_from_group(grp):
+        required_cols = {"Station", "GlobalX", "GlobalY"}
+        if not required_cols.issubset(set(getattr(grp, "columns", []))):
+            return None
+        coords = grp[["Station", "GlobalX", "GlobalY"]].dropna()
+        if len(coords) < 2:
+            return None
+        coords = coords.groupby("Station", as_index=False)[["GlobalX", "GlobalY"]].first().sort_values("Station")
+        stations = coords["Station"].to_numpy(dtype=float)
+        xs = coords["GlobalX"].to_numpy(dtype=float)
+        ys = coords["GlobalY"].to_numpy(dtype=float)
+        if len(stations) < 2 or np.any(np.diff(stations) <= 0.0):
+            return None
+
+        def _interp_with_extrapolation(values: np.ndarray, station: float) -> float:
+            station = float(station)
+            if station < stations[0]:
+                slope = (values[1] - values[0]) / (stations[1] - stations[0])
+                return float(values[0] + slope * (station - stations[0]))
+            if station > stations[-1]:
+                slope = (values[-1] - values[-2]) / (stations[-1] - stations[-2])
+                return float(values[-1] + slope * (station - stations[-1]))
+            return float(np.interp(station, stations, values))
+
+        def _xy_func(station: float):
+            return (_interp_with_extrapolation(xs, station), _interp_with_extrapolation(ys, station))
+
+        return _xy_func
 
     def generate_etabs_slab_summary_table(
         self,
@@ -1005,7 +1164,7 @@ class RebarOptimizer:
         """
         try:
             import ezdxf
-            from ezdxf.entities.text import TextEntityAlignment
+            from ezdxf.enums import TextEntityAlignment
         except ImportError as exc:
             raise ImportError(
                 "Install ezdxf to enable DXF export "
@@ -1021,7 +1180,7 @@ class RebarOptimizer:
         if "GlobalX" not in source_df.columns or "GlobalY" not in source_df.columns:
             raise ValueError("bridge_result input data must include GlobalX and GlobalY columns.")
 
-        doc = ezdxf.new("R2010")
+        doc = ezdxf.new("R2010")  # type: ignore[attr-defined]
         msp = doc.modelspace()
 
         for layer_name, color in (

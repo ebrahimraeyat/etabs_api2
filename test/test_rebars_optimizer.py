@@ -291,6 +291,29 @@ def test_2d_slab_boundary_and_hook_shape_assignment():
     assert assigned[1]["hook_end"] is True
 
 
+def test_beam_keepout_hook_uses_cover_before_beam_after_development_extension():
+    from rebars.optimizer import RebarOptimizer
+
+    optimizer = RebarOptimizer(params={"auto_hook_at_boundary": True, "d_effective": 400.0, "cover": 25.0})
+    regions = [{"start": 1000.0, "end": 4800.0, "length": 3800.0, "peak_value": 200.0}]
+    beam_polygon = [(5000.0, -500.0), (5600.0, -500.0), (5600.0, 500.0), (5000.0, 500.0)]
+
+    assigned = optimizer.assign_shapes(
+        regions,
+        {
+            "length": 7000.0,
+            "beam_polygons": [beam_polygon],
+            "xy_func": lambda station: (float(station), 0.0),
+        },
+    )
+
+    assert assigned[0]["shape"] == "L-shape"
+    assert assigned[0]["hook_start"] is False
+    assert assigned[0]["hook_end"] is True
+    assert assigned[0]["end"] == pytest.approx(4975.0, abs=1e-3)
+    assert assigned[0]["length"] == pytest.approx(3975.0, abs=1e-3)
+
+
 def test_hook_length_calculated_from_max_bar_diameter():
     optimizer = RebarOptimizer()
     # Single bar diameter phi16 -> 12 * 16 = 192 mm
