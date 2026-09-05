@@ -6,6 +6,7 @@ import pytest
 
 from etabs_api.optimization import (
     DriftAnalysisLifecycle,
+    DriftColumns,
     DriftEvaluationSession,
     EvaluationContext,
     collect_drift_results,
@@ -88,6 +89,59 @@ def test_dynamic_drift_results_cannot_reclassify_static_torsion():
     assert result.value == pytest.approx(2.0)
     assert result.details["torsion_ratio"] == pytest.approx(1.3)
     assert result.details["selected_drift_type"] == "Max Drift"
+
+
+@pytest.mark.unit
+def test_drift_and_torsion_controls_read_configured_table_columns():
+    torsion_frame = pd.DataFrame({"Story": ["S1"], "TorsionRatio": [1.3]})
+    drift_frame = pd.DataFrame({
+        "Story": ["S1"],
+        "MeanDrift": [0.008],
+        "PeakDrift": [0.02],
+        "DriftLimit": [0.01],
+    })
+    etabs = SimpleNamespace(get_settings_from_model=lambda: {})
+    columns = DriftColumns(average="MeanDrift", maximum="PeakDrift", allowable="DriftLimit")
+    context = _context(etabs)
+
+    torsion = make_torsion_control(
+        result_provider=lambda model, settings: torsion_frame,
+        ratio_column="TorsionRatio",
+    )(context)
+    drift = make_drift_control(
+        result_provider=lambda model, settings: drift_frame,
+        drift_columns=columns,
+        torsion_ratio_column="TorsionRatio",
+    )(context)
+
+    assert torsion.value == pytest.approx(1.3)
+    assert drift.details["selected_drift_type"] == "PeakDrift"
+    assert drift.value == pytest.approx(2.0)
+
+
+@pytest.mark.unit
+def test_drift_control_reports_missing_results_for_unknown_columns():
+    frame = pd.DataFrame({
+        "Story": ["S1"],
+        "Avg Drift": [0.008],
+        "Max Drift": [0.02],
+        "Ratio": [1.1],
+        "Allowable Drift": [0.01],
+    })
+    etabs = SimpleNamespace(get_settings_from_model=lambda: {})
+
+    result = make_drift_control(
+        result_provider=lambda model, settings: frame,
+        torsion_result_provider=lambda model, settings: frame,
+        drift_columns=DriftColumns(average="Missing"),
+    )(_context(etabs))
+
+    assert result.details["status"] == "missing_drift_results"
+
+    with pytest.raises(ValueError, match="unique"):
+        DriftColumns(average="Same", maximum="Same")
+    with pytest.raises(ValueError, match="empty"):
+        DriftColumns(allowable="")
 
 
 @pytest.mark.unit

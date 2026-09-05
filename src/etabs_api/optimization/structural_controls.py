@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import math
 from pathlib import Path
 from time import perf_counter
@@ -15,6 +15,22 @@ from .contracts import ControlResult, EvaluationContext
 DriftResultProvider = Callable[[Any, Mapping[str, Any]], Any]
 TorsionResultProvider = Callable[[Any, Mapping[str, Any]], Any]
 DriftPeriodMode = Literal["reuse_initial", "per_candidate"]
+
+
+@dataclass(frozen=True)
+class DriftColumns:
+    """Names of the drift-table columns the drift control reads."""
+
+    average: str = "Avg Drift"
+    maximum: str = "Max Drift"
+    allowable: str = "Allowable Drift"
+
+    def __post_init__(self) -> None:
+        names = (self.average, self.maximum, self.allowable)
+        if not all(names):
+            raise ValueError("Drift column names cannot be empty")
+        if len(set(names)) != len(names):
+            raise ValueError("Drift column names must be unique")
 
 
 @dataclass(frozen=True)
@@ -300,6 +316,8 @@ class DriftAnalysisLifecycle:
     torsional_penalty_factor: float = 3.0
     severe_penalty_factor: float = 10.0
     dynamic_story_threshold: int = 3
+    drift_columns: DriftColumns = field(default_factory=DriftColumns)
+    torsion_ratio_column: str = "Ratio"
 
     def __post_init__(self) -> None:
         if self.torsion_limit <= 1:
@@ -308,6 +326,8 @@ class DriftAnalysisLifecycle:
             raise ValueError("severe_torsion_limit must be greater than torsion_limit")
         if self.dynamic_story_threshold < 1:
             raise ValueError("dynamic_story_threshold must be at least 1")
+        if not self.torsion_ratio_column:
+            raise ValueError("torsion_ratio_column cannot be empty")
 
     def prepare_analysis(self, context: EvaluationContext) -> None:
         resolved_settings = _model_settings(context.etabs, self.settings)
@@ -338,6 +358,7 @@ class DriftAnalysisLifecycle:
             severe_torsion_limit=self.severe_torsion_limit,
             torsional_penalty_factor=self.torsional_penalty_factor,
             severe_penalty_factor=self.severe_penalty_factor,
+            ratio_column=self.torsion_ratio_column,
         )
         dynamic_requested = bool(resolved_settings.get("dynamic_analysis_groupbox", False))
         if assessment is not None:
@@ -371,7 +392,7 @@ class DriftAnalysisLifecycle:
             run_analysis=False,
             scale_response_spectrums=False,
         )
-        validated = _valid_drift_data(frame)
+        validated = _valid_drift_data(frame, self.drift_columns)
         result_frame, result_numeric = validated or (frame, None)
         context.cache["drift_dataset"] = (
             result_frame,
@@ -400,12 +421,15 @@ def _drift_frame(result: Any) -> pd.DataFrame:
     return pd.DataFrame(result[0], columns=result[1])
 
 
-def _valid_drift_data(frame: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame] | None:
-    required = {"Max Drift", "Avg Drift", "Ratio", "Allowable Drift"}
-    if frame.empty or not required.issubset(frame.columns):
+def _valid_drift_data(
+    frame: pd.DataFrame,
+    columns: DriftColumns,
+) -> tuple[pd.DataFrame, pd.DataFrame] | None:
+    required = (columns.maximum, columns.average, columns.allowable)
+    if frame.empty or not set(required).issubset(frame.columns):
         return None
     numeric = frame.loc[:, list(required)].apply(pd.to_numeric, errors="coerce")
-    valid = numeric.notna().all(axis=1) & numeric["Allowable Drift"].gt(0)
+    valid = numeric.notna().all(axis=1) & numeric[columns.allowable].gt(0)
     if not valid.any():
         return None
     return frame.loc[valid].reset_index(drop=True), numeric.loc[valid].reset_index(drop=True)
@@ -419,6 +443,7 @@ def _shared_drift_dataset(
     torsion_assessment: TorsionAssessment,
     dynamic_story_threshold: int,
     force_dynamic_for_torsion: bool,
+    drift_columns: DriftColumns,
 ) -> tuple[pd.DataFrame, pd.DataFrame | None, bool]:
     """Fetch (and cache) the drift/torsion table both controls share.
 
@@ -431,7 +456,7 @@ def _shared_drift_dataset(
         return cached_frame, cached_numeric, cached_dynamic
 
     frame = _drift_frame(provider(context.etabs, settings))
-    validated = _valid_drift_data(frame)
+    validated = _valid_drift_data(frame, drift_columns)
     dynamic_required = bool(settings.get("dynamic_analysis_groupbox", False))
     if validated is not None and force_dynamic_for_torsion and not dynamic_required:
         no_story, _, _ = _drift_parameters(settings)
@@ -439,7 +464,7 @@ def _shared_drift_dataset(
             dynamic_settings = dict(settings)
             dynamic_settings["dynamic_analysis_groupbox"] = True
             frame = _drift_frame(provider(context.etabs, dynamic_settings))
-            validated = _valid_drift_data(frame)
+            validated = _valid_drift_data(frame, drift_columns)
             dynamic_required = True
 
     result_frame, result_numeric = validated or (frame, None)
@@ -456,6 +481,8 @@ def make_drift_control(
     result_provider: DriftResultProvider | None = None,
     torsion_result_provider: TorsionResultProvider | None = None,
     evaluation_session: DriftEvaluationSession | None = None,
+    drift_columns: DriftColumns = DriftColumns(),
+    torsion_ratio_column: str = "Ratio",
 ):
     """Create a drift control using explicit settings or ETABS model settings.
 
@@ -474,6 +501,8 @@ def make_drift_control(
         raise ValueError("dynamic_story_threshold must be at least 1")
     if result_provider is not None and evaluation_session is not None:
         raise ValueError("Provide result_provider or evaluation_session, not both")
+    if not torsion_ratio_column:
+        raise ValueError("torsion_ratio_column cannot be empty")
     session = evaluation_session
 
     def drift_control(context: EvaluationContext) -> ControlResult:
@@ -487,6 +516,7 @@ def make_drift_control(
                 severe_torsion_limit=1.4,
                 torsional_penalty_factor=3.0,
                 severe_penalty_factor=10.0,
+                ratio_column=torsion_ratio_column,
             )
         if torsion_assessment is None:
             return ControlResult(
@@ -511,6 +541,7 @@ def make_drift_control(
             torsion_assessment=torsion_assessment,
             dynamic_story_threshold=dynamic_story_threshold,
             force_dynamic_for_torsion=force_dynamic_for_torsion,
+            drift_columns=drift_columns,
         )
         if numeric is None:
             return ControlResult(
@@ -520,8 +551,9 @@ def make_drift_control(
             )
 
         use_maximum = torsion_assessment.ratio > torsion_limit
-        selected = numeric["Max Drift"] if use_maximum else numeric["Avg Drift"]
-        utilization = selected / numeric["Allowable Drift"]
+        selected_column = drift_columns.maximum if use_maximum else drift_columns.average
+        selected = numeric[selected_column]
+        utilization = selected / numeric[drift_columns.allowable]
         critical_position = int(utilization.to_numpy(dtype=float).argmax())
         details = {
             "story": frame.iloc[critical_position]["Story"] if "Story" in frame else None,
@@ -531,9 +563,9 @@ def make_drift_control(
             "torsion_ratio": torsion_assessment.ratio,
             "torsion_severity": torsion_assessment.severity,
             "selected_drift": float(selected.to_numpy(dtype=float)[critical_position]),
-            "selected_drift_type": "Max Drift" if use_maximum else "Avg Drift",
+            "selected_drift_type": selected_column,
             "allowable_drift": float(
-                numeric["Allowable Drift"].to_numpy(dtype=float)[critical_position]
+                numeric[drift_columns.allowable].to_numpy(dtype=float)[critical_position]
             ),
         }
         return ControlResult(
@@ -553,6 +585,7 @@ def make_torsion_control(
     torsional_penalty_factor: float = 3.0,
     severe_penalty_factor: float = 10.0,
     result_provider: TorsionResultProvider | None = None,
+    ratio_column: str = "Ratio",
 ):
     """Create a tiered preference control from the maximum static torsion ratio."""
     if not math.isfinite(torsion_limit) or torsion_limit <= 1:
@@ -568,6 +601,8 @@ def make_torsion_control(
         raise ValueError(
             "severe_penalty_factor must be finite and at least torsional_penalty_factor"
         )
+    if not ratio_column:
+        raise ValueError("ratio_column cannot be empty")
 
     def torsion_control(context: EvaluationContext) -> ControlResult:
         assessment = context.cache.get("torsion_assessment")
@@ -580,6 +615,7 @@ def make_torsion_control(
                 severe_torsion_limit=severe_torsion_limit,
                 torsional_penalty_factor=torsional_penalty_factor,
                 severe_penalty_factor=severe_penalty_factor,
+                ratio_column=ratio_column,
             )
         if assessment is None:
             return ControlResult(
@@ -614,15 +650,16 @@ def _assess_static_torsion(
     severe_torsion_limit: float,
     torsional_penalty_factor: float,
     severe_penalty_factor: float,
+    ratio_column: str = "Ratio",
 ) -> TorsionAssessment | None:
     resolved_settings = _model_settings(context.etabs, settings)
     static_settings = dict(resolved_settings)
     static_settings["dynamic_analysis_groupbox"] = False
     provider = result_provider or collect_static_torsion_results
     frame = _drift_frame(provider(context.etabs, static_settings))
-    if frame.empty or "Ratio" not in frame.columns:
+    if frame.empty or ratio_column not in frame.columns:
         return None
-    ratios = pd.to_numeric(frame["Ratio"], errors="coerce")
+    ratios = pd.to_numeric(frame[ratio_column], errors="coerce")
     if not ratios.notna().any():
         return None
     critical_index = ratios.idxmax()
