@@ -4,8 +4,9 @@ from dataclasses import dataclass
 import math
 from pathlib import Path
 from time import perf_counter
-from typing import Any, Callable, Literal, Mapping
+from typing import Any, Callable, Literal, Mapping, Sequence
 
+import numpy as np
 import pandas as pd
 
 from .contracts import ControlResult, EvaluationContext
@@ -670,44 +671,62 @@ def _joint_shear_structure_type(etabs: Any, settings: Mapping[str, Any]) -> str:
 def make_joint_shear_control(
     limit: float = 1.0,
     settings: Mapping[str, Any] | None = None,
+    *,
+    ratio_columns: Sequence[str] = ("JSMajRatio", "JSMinRatio"),
 ):
-    """Create a control for the maximum ETABS major/minor joint-shear ratio."""
+    """Create a control for the maximum ratio across the given BCC-table columns.
+
+    The generated table also holds the beam-column capacity columns, so a
+    separate strong-column/weak-beam control is created by passing its own
+    ``ratio_columns`` and ``limit``.
+    """
     if not math.isfinite(limit) or limit <= 0:
         raise ValueError("Joint-shear limit must be positive")
+    columns = tuple(dict.fromkeys(str(column) for column in ratio_columns))
+    if not columns:
+        raise ValueError("ratio_columns must contain at least one column name")
 
     def joint_shear_control(context: EvaluationContext) -> ControlResult:
         resolved_settings = _model_settings(context.etabs, settings)
         structure_type = _joint_shear_structure_type(context.etabs, resolved_settings)
-        frame = context.etabs.create_joint_shear_bcc_file(
-            structure_type=structure_type,
-            open_main_file=True,
-            create_file=True,
-        )
-        ratio_columns = ("JSMajRatio", "JSMinRatio")
-        if frame is None or frame.empty or not set(ratio_columns).issubset(frame.columns):
+        frame = context.cache.get("joint_shear_results")
+        if (
+            not isinstance(frame, pd.DataFrame)
+            or context.cache.get("joint_shear_structure_type") != structure_type
+        ):
+            frame = context.etabs.create_joint_shear_bcc_file(
+                structure_type=structure_type,
+                open_main_file=True,
+                create_file=True,
+            )
+            if isinstance(frame, pd.DataFrame):
+                context.cache["joint_shear_results"] = frame
+                context.cache["joint_shear_structure_type"] = structure_type
+        if frame is None or frame.empty or not set(columns).issubset(frame.columns):
             return ControlResult(
                 value=float(limit) + 1.0,
                 limit=float(limit),
                 details={"status": "missing_joint_shear_results"},
             )
-        ratios = frame.loc[:, ratio_columns].apply(pd.to_numeric, errors="coerce")
+        ratios = frame.loc[:, list(columns)].apply(pd.to_numeric, errors="coerce")
         if not ratios.notna().any().any():
             return ControlResult(
                 value=float(limit) + 1.0,
                 limit=float(limit),
                 details={"status": "invalid_joint_shear_results"},
             )
-        stacked = ratios.stack()
-        critical_index, ratio_type = stacked.idxmax()
+        values = ratios.to_numpy(dtype=float)
+        row_position, column_position = divmod(int(np.nanargmax(values)), values.shape[1])
+        ratio_type = columns[column_position]
+        critical_index = ratios.index[row_position]
         details = {
             "story": frame.loc[critical_index, "Story"] if "Story" in frame else None,
             "joint": frame.loc[critical_index, "UniqueName"] if "UniqueName" in frame else None,
             "label": frame.loc[critical_index, "Label"] if "Label" in frame else None,
             "ratio_type": ratio_type,
         }
-        context.cache["joint_shear_results"] = frame
         return ControlResult(
-            value=float(stacked.loc[(critical_index, ratio_type)]),
+            value=float(values[row_position, column_position]),
             limit=float(limit),
             details=details,
         )

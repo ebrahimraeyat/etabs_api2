@@ -250,10 +250,12 @@ class ETABSMaterialCostCollector:
         )
 
 
-def make_column_pmm_control(limit: float = 1.0):
-    """Create a hard-control callback for the maximum ETABS column PMM ratio."""
+def make_column_pmm_control(limit: float = 1.0, *, ratio_column: str = "PMMRatio"):
+    """Create a hard-control callback for the maximum ETABS column design ratio."""
     if not _positive_finite(limit):
         raise ValueError("Column PMM limit must be positive and finite")
+    if not ratio_column:
+        raise ValueError("ratio_column cannot be empty")
 
     def column_pmm_control(context: EvaluationContext) -> ControlResult:
         maximum_ratio = 0.0
@@ -261,9 +263,9 @@ def make_column_pmm_control(limit: float = 1.0):
         critical_combo = None
         critical_location = None
         for frame_name, summary in context.cache.get("column_summaries", {}).items():
-            if summary is None or summary.empty or "PMMRatio" not in summary:
+            if summary is None or summary.empty or ratio_column not in summary:
                 continue
-            ratios = summary["PMMRatio"].astype(float)
+            ratios = summary[ratio_column].astype(float)
             if ratios.empty:
                 continue
             critical_index = ratios.idxmax()
@@ -282,6 +284,7 @@ def make_column_pmm_control(limit: float = 1.0):
                 "critical_column": critical_column,
                 "critical_combo": critical_combo,
                 "critical_location": critical_location,
+                "ratio_column": ratio_column,
             },
         )
 

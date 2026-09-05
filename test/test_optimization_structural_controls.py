@@ -166,6 +166,56 @@ def test_joint_shear_control_uses_sway_special_when_no_direction_is_intermediate
 
 
 @pytest.mark.unit
+def test_bcc_table_supports_a_separate_strong_column_weak_beam_control():
+    frame = pd.DataFrame({
+        "Story": ["S1", "S2"],
+        "Label": ["J1", "J2"],
+        "UniqueName": ["10", "20"],
+        "JSMajRatio": [0.8, 0.9],
+        "JSMinRatio": [1.05, 0.7],
+        "BCMajRatio": [1.5, 1.4],
+        "BCMinRatio": [1.3, 1.2],
+    })
+    calls = []
+    etabs = SimpleNamespace(
+        get_settings_from_model=lambda: {},
+        get_x_and_y_system_ductility=lambda d: ["H", "H"],
+        create_joint_shear_bcc_file=lambda **kwargs: calls.append(kwargs) or frame,
+    )
+    context = _context(etabs)
+
+    joint_shear = make_joint_shear_control()(context)
+    strong_column = make_joint_shear_control(
+        ratio_columns=("BCMajRatio", "BCMinRatio"),
+    )(context)
+
+    assert len(calls) == 1
+    assert joint_shear.value == pytest.approx(1.05)
+    assert joint_shear.details["ratio_type"] == "JSMinRatio"
+    assert strong_column.value == pytest.approx(1.5)
+    assert strong_column.details["ratio_type"] == "BCMajRatio"
+    assert strong_column.details["story"] == "S1"
+
+
+@pytest.mark.unit
+def test_joint_shear_control_reports_missing_configured_columns():
+    frame = pd.DataFrame({"JSMajRatio": [0.8], "JSMinRatio": [0.7]})
+    etabs = SimpleNamespace(
+        get_settings_from_model=lambda: {},
+        get_x_and_y_system_ductility=lambda d: ["H", "H"],
+        create_joint_shear_bcc_file=lambda **kwargs: frame,
+    )
+
+    result = make_joint_shear_control(ratio_columns=("BCMajRatio",))(_context(etabs))
+
+    assert result.passed is False
+    assert result.details["status"] == "missing_joint_shear_results"
+
+    with pytest.raises(ValueError, match="ratio_columns"):
+        make_joint_shear_control(ratio_columns=())
+
+
+@pytest.mark.unit
 def test_missing_drift_and_joint_shear_results_are_hard_violations():
     etabs = SimpleNamespace(
         get_settings_from_model=lambda: {},

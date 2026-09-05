@@ -272,5 +272,26 @@ def test_standard_controls_use_configurable_maximum_pmm_and_design_failures():
         "critical_column": "C1",
         "critical_combo": "C2",
         "critical_location": 3000.0,
+        "ratio_column": "PMMRatio",
     }
     assert design_results.passed is True
+
+
+@pytest.mark.unit
+def test_column_pmm_control_reads_the_configured_ratio_column():
+    context = _context()
+    ETABSMaterialCostCollector(MaterialCostConfig(
+        concrete_prices={30: 100},
+        default_rebar_price=2,
+    ))(context)
+    context.cache["column_summaries"]["C1"]["CustomRatio"] = [0.4, 0.55]
+
+    custom = make_column_pmm_control(1.0, ratio_column="CustomRatio")(context)
+    missing = make_column_pmm_control(1.0, ratio_column="NotPresent")(context)
+
+    assert custom.value == pytest.approx(0.55)
+    assert custom.details["ratio_column"] == "CustomRatio"
+    assert missing.value == 0.0
+
+    with pytest.raises(ValueError, match="ratio_column"):
+        make_column_pmm_control(1.0, ratio_column="")
