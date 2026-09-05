@@ -131,6 +131,8 @@ class ETABSConcreteEvaluator:
         evaluated_controls = {}
         started = perf_counter()
         for control in self.controls:
+            if not control.enabled:
+                continue
             try:
                 result = control.callback(context)
             except Exception as error:

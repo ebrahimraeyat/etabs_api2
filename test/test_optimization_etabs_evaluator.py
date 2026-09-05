@@ -125,6 +125,35 @@ def test_etabs_evaluator_runs_structured_controls_with_shared_context():
 
 
 @pytest.mark.unit
+def test_etabs_evaluator_skips_disabled_controls():
+    calls = []
+    etabs = FakeEtabs(calls)
+
+    def enabled_control(context):
+        calls.append("enabled")
+        return ControlResult(value=0.5, limit=1.0)
+
+    def disabled_control(context):
+        calls.append("disabled")
+        return ControlResult(value=2.0, limit=1.0)
+
+    evaluator = ETABSConcreteEvaluator(
+        etabs,
+        lambda model, design: None,
+        quantity_collector=lambda context: QuantityResult(rebar_quantity=10),
+        controls=(
+            ControlSpec("kept", enabled_control, policy="hard"),
+            ControlSpec("skipped", disabled_control, policy="hard", enabled=False),
+        ),
+    )
+    result = evaluator({"B1.section": (500, 300)})
+
+    assert "disabled" not in calls
+    assert set(result.controls) == {"kept"}
+    assert set(result.control_ratios) == {"kept"}
+
+
+@pytest.mark.unit
 def test_etabs_evaluator_runs_analysis_hooks_with_shared_context():
     calls = []
     etabs = FakeEtabs(calls)

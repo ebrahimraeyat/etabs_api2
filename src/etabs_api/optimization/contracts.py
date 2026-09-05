@@ -81,6 +81,7 @@ class ControlSpec:
     callback: ControlCallback = field(repr=False)
     policy: ControlPolicy = "soft"
     penalty_weight: float = 1.0
+    enabled: bool = True
 
     def __post_init__(self) -> None:
         if not self.name:
@@ -91,6 +92,8 @@ class ControlSpec:
             raise ValueError("Control policy must be 'soft' or 'hard'")
         if not np.isfinite(self.penalty_weight) or self.penalty_weight <= 0:
             raise ValueError("Control penalty_weight must be positive and finite")
+        if not isinstance(self.enabled, bool):
+            raise TypeError("Control enabled must be a boolean")
 
 
 @dataclass(frozen=True)
