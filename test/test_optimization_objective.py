@@ -1,5 +1,6 @@
 import pytest
 
+from etabs_api.optimization import objective as objective_module
 from etabs_api.optimization import (
     ConditionalParameter,
     ConcreteEvaluation,
@@ -210,6 +211,133 @@ def test_concrete_optimization_evaluates_validated_seed_first():
         "B1.section": (600, 400),
         "B1.longitudinal_diameter": 20,
     }
+
+
+@pytest.mark.unit
+def test_concrete_optimization_scores_current_model_as_first_baseline():
+    class Evaluator:
+        def __init__(self):
+            self.current_designs = []
+            self.candidate_designs = []
+
+        def __call__(self, design):
+            self.candidate_designs.append(design)
+            return ConcreteEvaluation(rebar_quantity=100)
+
+        def evaluate_current_model(self, design):
+            self.current_designs.append(design)
+            return ConcreteEvaluation(rebar_quantity=90)
+
+    evaluator = Evaluator()
+    progress_records = []
+    current_design = {
+        "B1.section": (600, 400),
+        "B1.longitudinal_diameter": 20,
+    }
+
+    result = run_concrete_optimization(
+        _config(),
+        evaluator,
+        settings=OptimizationSettings(population_size=2, max_iterations=1, seed=4),
+        evaluation_callback=progress_records.append,
+        evaluate_current_model=True,
+        current_design=current_design,
+    )
+
+    assert evaluator.current_designs == [current_design]
+    assert evaluator.candidate_designs
+    assert result.baseline_record is result.evaluation_records[0]
+    assert result.baseline_record.is_baseline is True
+    assert result.baseline_record.design == current_design
+    assert result.best_record.is_baseline is False
+    assert result.best_overall_record is result.baseline_record
+    assert progress_records == result.evaluation_records
+
+
+@pytest.mark.unit
+def test_concrete_optimization_reads_grouped_current_model_design(monkeypatch):
+    config = GroupedConcreteOptimizationConfig(
+        members=(ConcreteMember("B1", "beam", defaults={"height": 500}),),
+        property_groups=(PropertyGroup("width", ("B1",), {"width": (300, 350)}),),
+    )
+    etabs = object()
+    current_design = {"B1": {"member_type": "beam", "width": 300, "height": 500}}
+    read_calls = []
+
+    def read_current_design(model, members):
+        read_calls.append((model, members))
+        return current_design
+
+    monkeypatch.setattr(objective_module, "read_current_concrete_design", read_current_design)
+
+    class Evaluator:
+        def __init__(self):
+            self.etabs = etabs
+
+        def __call__(self, design):
+            return ConcreteEvaluation(rebar_quantity=100)
+
+        def evaluate_current_model(self, design):
+            return ConcreteEvaluation(rebar_quantity=90)
+
+    result = run_concrete_optimization(
+        config,
+        Evaluator(),
+        settings=OptimizationSettings(population_size=2, max_iterations=1, seed=4),
+        evaluate_current_model=True,
+    )
+
+    assert read_calls == [(etabs, config.members)]
+    assert result.baseline_record.design == current_design
+
+
+@pytest.mark.unit
+def test_current_model_baseline_requires_current_model_evaluator():
+    with pytest.raises(TypeError, match="evaluate_current_model"):
+        run_concrete_optimization(
+            _config(),
+            lambda design: ConcreteEvaluation(rebar_quantity=1),
+            settings=OptimizationSettings(population_size=2, max_iterations=1),
+            evaluate_current_model=True,
+            current_design={"B1.section": (500, 300), "B1.longitudinal_diameter": 16},
+        )
+
+
+@pytest.mark.unit
+def test_current_model_baseline_requires_design_for_non_grouped_config():
+    class Evaluator:
+        def __call__(self, design):
+            return ConcreteEvaluation(rebar_quantity=1)
+
+        def evaluate_current_model(self, design):
+            return ConcreteEvaluation(rebar_quantity=1)
+
+    with pytest.raises(ValueError, match="current_design is required"):
+        run_concrete_optimization(
+            _config(),
+            Evaluator(),
+            settings=OptimizationSettings(population_size=2, max_iterations=1),
+            evaluate_current_model=True,
+        )
+
+
+@pytest.mark.unit
+def test_current_model_baseline_requires_structured_evaluation():
+    class Evaluator:
+        def __call__(self, design):
+            return ConcreteEvaluation(rebar_quantity=1)
+
+        def evaluate_current_model(self, design):
+            return 1
+
+    with pytest.raises(TypeError, match="evaluate_current_model must return"):
+        run_concrete_optimization(
+            _config(),
+            Evaluator(),
+            settings=OptimizationSettings(population_size=2, max_iterations=1),
+            evaluate_current_model=True,
+            current_design={"B1.section": (500, 300), "B1.longitudinal_diameter": 16},
+        )
 
 
 @pytest.mark.unit

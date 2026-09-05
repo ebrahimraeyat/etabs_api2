@@ -77,6 +77,35 @@ def test_etabs_evaluator_forces_fresh_results_before_collection():
 
 
 @pytest.mark.unit
+def test_etabs_evaluator_scores_current_model_without_applying_design():
+    calls = []
+    etabs = FakeEtabs(calls)
+
+    def collect_quantities(context):
+        assert context.cache["is_baseline"] is True
+        calls.append("quantities")
+        return QuantityResult(rebar_quantity=125)
+
+    evaluator = ETABSConcreteEvaluator(
+        etabs,
+        lambda model, design: calls.append("apply"),
+        quantity_collector=collect_quantities,
+    )
+
+    result = evaluator.evaluate_current_model({"B1.section": (550, 350)})
+
+    assert result.details["timings"]["apply_design"] == 0.0
+    assert calls == [
+        ("units", "N", "mm"),
+        ("locked", False),
+        "delete_results",
+        "run_analysis",
+        "start_design",
+        "quantities",
+    ]
+
+
+@pytest.mark.unit
 def test_etabs_evaluator_runs_structured_controls_with_shared_context():
     calls = []
     etabs = FakeEtabs(calls)

@@ -14,6 +14,7 @@ from etabs_api.optimization import (
     build_property_groups_from_catalog_file,
     expand_property_catalogs,
     generate_editable_catalog,
+    read_current_concrete_design,
     read_current_member_properties,
 )
 from etabs_api.optimization import auto_catalog
@@ -155,6 +156,46 @@ def test_read_current_member_properties_auto_discovers_when_names_omitted():
 
     assert set(current["beams"]) == {"B1"}
     assert set(current["columns"]) == {"C1"}
+
+
+@pytest.mark.unit
+def test_read_current_concrete_design_flattens_requested_members():
+    etabs, rectangles, rebar_beams, rebar_columns, fc_by_material, fy_fu_by_rebar, rebar_areas = (
+        _make_etabs(
+            beams=[("B1", "SecB1")],
+            columns=[("C1", "SecC1")],
+        )
+    )
+    rectangles["SecB1"] = _rectangle("Conc30", 500.0, 300.0)
+    rectangles["SecC1"] = _rectangle("Conc35", 600.0, 500.0)
+    rebar_beams["SecB1"] = ("A400",)
+    rebar_areas["#8"] = _area_for_diameter(20)
+    rebar_columns["SecC1"] = _rebar_column("A400", n3=3, n2=4, bar_name="#8")
+    fc_by_material.update({"Conc30": 30.0, "Conc35": 35.0})
+    fy_fu_by_rebar["A400"] = (400.0, 600.0)
+    members = (ConcreteMember("C1", "column"), ConcreteMember("B1", "beam"))
+
+    design = read_current_concrete_design(etabs, members)
+
+    assert design == {
+        "C1": {
+            "member_type": "column",
+            "width": 500.0,
+            "height": 600.0,
+            "concrete_fc": 35.0,
+            "rebar_fy": 400.0,
+            "longitudinal_bar_size": 20,
+            "bars_3dir": 3,
+            "bars_2dir": 4,
+        },
+        "B1": {
+            "member_type": "beam",
+            "width": 300.0,
+            "height": 500.0,
+            "concrete_fc": 30.0,
+            "rebar_fy": 400.0,
+        },
+    }
 
 
 @pytest.mark.unit

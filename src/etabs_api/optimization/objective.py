@@ -6,6 +6,7 @@ from typing import Any, Callable, Mapping, Optional
 
 import numpy as np
 
+from .auto_catalog import read_current_concrete_design
 from .concrete import ConcreteDesignSpace, ConcreteOptimizationConfiguration
 from .contracts import EvaluatedControl
 from .core import FitnessValue, ObjectiveResult, OptimizationResult, OptimizationSettings, sos
@@ -44,6 +45,7 @@ class EvaluationRecord:
     design: Mapping[str, Any]
     evaluation: ConcreteEvaluation
     fitness: FitnessValue
+    is_baseline: bool = False
 
     @property
     def feasible(self) -> bool:
@@ -85,6 +87,7 @@ class EvaluationRecord:
             "score": self.score,
             "Price": self.score,
             "feasible": self.feasible,
+            "is_baseline": self.is_baseline,
             "controls": self.control_results,
             "control_ratios": dict(self.evaluation.control_ratios),
             "details": dict(self.evaluation.details),
@@ -92,6 +95,33 @@ class EvaluationRecord:
 
 
 EvaluationCallback = Callable[[EvaluationRecord], None]
+
+
+def _evaluate_open_model(
+    config: ConcreteOptimizationConfiguration,
+    evaluator: ConcreteEvaluator,
+    objective: "ConcreteObjective",
+    current_design: Optional[Mapping[str, Any]],
+) -> EvaluationRecord:
+    evaluate_current = getattr(evaluator, "evaluate_current_model", None)
+    if not callable(evaluate_current):
+        raise TypeError(
+            "evaluate_current_model requires an evaluator exposing evaluate_current_model()"
+        )
+    if current_design is None:
+        members = getattr(config, "members", None)
+        if not members:
+            raise ValueError(
+                "current_design is required when the configuration defines no members"
+            )
+        etabs = getattr(evaluator, "etabs", None)
+        if etabs is None:
+            raise ValueError("current_design is required when the evaluator exposes no etabs")
+        current_design = read_current_concrete_design(etabs, members)
+    evaluation = evaluate_current(current_design)
+    if not isinstance(evaluation, ConcreteEvaluation):
+        raise TypeError("evaluate_current_model must return ConcreteEvaluation")
+    return objective.record_baseline(current_design, evaluation)
 
 
 def _seed_candidate_from_design(
@@ -138,6 +168,24 @@ class ConcreteObjective:
     def __call__(self, candidate: np.ndarray) -> ObjectiveResult:
         design = self.design_space.decode(candidate)
         evaluation = self.evaluator(design)
+        result, _ = self._record(design, evaluation)
+        return result
+
+    def record_baseline(
+        self,
+        design: Mapping[str, Any],
+        evaluation: ConcreteEvaluation,
+    ) -> EvaluationRecord:
+        _, record = self._record(dict(design), evaluation, is_baseline=True)
+        return record
+
+    def _record(
+        self,
+        design: dict[str, Any],
+        evaluation: ConcreteEvaluation,
+        *,
+        is_baseline: bool = False,
+    ) -> tuple[ObjectiveResult, EvaluationRecord]:
         if not isinstance(evaluation, ConcreteEvaluation):
             raise TypeError("Concrete evaluator must return ConcreteEvaluation")
 
@@ -182,13 +230,13 @@ class ConcreteObjective:
             )
         else:
             fitness = FitnessValue(objective=base_score, soft_penalty=soft_penalty)
-        record = EvaluationRecord(design, evaluation, fitness)
+        record = EvaluationRecord(design, evaluation, fitness, is_baseline=is_baseline)
         self.records.append(record)
         if self.evaluation_callback is not None:
             self.evaluation_callback(record)
         if has_hard_controls:
-            return fitness
-        return score
+            return fitness, record
+        return score, record
 
 
 @dataclass
@@ -198,6 +246,7 @@ class ConcreteOptimizationResult:
     best_evaluation: ConcreteEvaluation
     evaluation_history: list[tuple[dict[str, Any], ConcreteEvaluation, float]]
     evaluation_records: list[EvaluationRecord] = field(default_factory=list)
+    baseline_record: Optional[EvaluationRecord] = None
 
     @property
     def best_record(self) -> EvaluationRecord:
@@ -206,6 +255,13 @@ class ConcreteOptimizationResult:
             for record in reversed(self.evaluation_records)
             if record.design == self.best_design
         )
+
+    @property
+    def best_overall_record(self) -> EvaluationRecord:
+        """Best feasible record among the baseline and every optimized candidate."""
+        if not self.evaluation_records:
+            return self.best_record
+        return min(self.evaluation_records, key=lambda record: record.fitness.rank)
 
 
 def run_concrete_optimization(
@@ -217,6 +273,8 @@ def run_concrete_optimization(
     dgbm_settings: Optional[DGBMSettings] = None,
     evaluation_callback: Optional[EvaluationCallback] = None,
     seed_design: Optional[Mapping[str, int]] = None,
+    evaluate_current_model: bool = False,
+    current_design: Optional[Mapping[str, Any]] = None,
 ) -> ConcreteOptimizationResult:
     design_space = config.design_space()
     objective = ConcreteObjective(
@@ -226,6 +284,11 @@ def run_concrete_optimization(
         evaluation_callback=evaluation_callback,
     )
     seed_candidate = _seed_candidate_from_design(design_space, seed_design)
+    baseline_record = (
+        _evaluate_open_model(config, evaluator, objective, current_design)
+        if evaluate_current_model
+        else None
+    )
 
     algorithm = algorithm.upper()
     if algorithm == "SOS":
@@ -266,4 +329,5 @@ def run_concrete_optimization(
         best_evaluation=best_evaluation,
         evaluation_history=objective.evaluations,
         evaluation_records=objective.records,
+        baseline_record=baseline_record,
     )

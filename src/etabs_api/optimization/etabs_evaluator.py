@@ -64,6 +64,18 @@ class ETABSConcreteEvaluator:
         self.after_analysis = after_analysis
 
     def __call__(self, design: Mapping[str, Any]) -> ConcreteEvaluation:
+        return self._evaluate(design, apply_sections=True)
+
+    def evaluate_current_model(self, design: Mapping[str, Any]) -> ConcreteEvaluation:
+        """Score the model exactly as it is now, without assigning candidate sections."""
+        return self._evaluate(design, apply_sections=False)
+
+    def _evaluate(
+        self,
+        design: Mapping[str, Any],
+        *,
+        apply_sections: bool,
+    ) -> ConcreteEvaluation:
         if self.cancel_requested is not None and self.cancel_requested():
             raise OptimizationCancelled("Optimization cancelled before ETABS evaluation")
         if self.model_units is not None:
@@ -80,11 +92,13 @@ class ETABSConcreteEvaluator:
             "controls": 0.0,
         }
         context.cache["timings"] = timings
+        context.cache["is_baseline"] = not apply_sections
         sap_model = self.etabs.SapModel
         sap_model.SetModelIsLocked(False)
-        started = perf_counter()
-        self.apply_design(self.etabs, design)
-        timings["apply_design"] = perf_counter() - started
+        if apply_sections:
+            started = perf_counter()
+            self.apply_design(self.etabs, design)
+            timings["apply_design"] = perf_counter() - started
         if self.prepare_analysis is not None:
             started = perf_counter()
             self.prepare_analysis(context)

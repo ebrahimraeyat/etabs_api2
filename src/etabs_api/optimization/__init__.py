@@ -11,6 +11,7 @@ from .auto_catalog import (
 	expand_property_catalogs,
 	generate_editable_catalog,
 	make_auto_catalog_apply_design,
+	read_current_concrete_design,
 	read_current_member_properties,
 )
 from .concrete import (
@@ -108,6 +109,7 @@ __all__ = [
 	"expand_property_catalogs",
 	"generate_editable_catalog",
 	"make_auto_catalog_apply_design",
+	"read_current_concrete_design",
 	"read_current_member_properties",
 	"BeamColumnConnection",
 	"BeamColumnGeometryError",

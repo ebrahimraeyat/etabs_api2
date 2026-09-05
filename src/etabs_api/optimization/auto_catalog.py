@@ -177,6 +177,31 @@ def _read_column_properties(etabs: Any, sap_model: Any, member_name: str) -> dic
     }
 
 
+def read_current_concrete_design(
+    etabs: Any,
+    members: Sequence[ConcreteMember],
+) -> dict[str, dict[str, Any]]:
+    """Read the open model's current values as a decoded design mapping.
+
+    The result matches :meth:`GroupedDesignSpace.decode` output so the model
+    that is already open can be scored as a baseline case.
+    """
+    beam_names = [member.name for member in members if member.member_type == "beam"]
+    column_names = [member.name for member in members if member.member_type == "column"]
+    current = read_current_member_properties(etabs, beam_names, column_names)
+    design: dict[str, dict[str, Any]] = {}
+    for member_type, section_key in (("beam", "beams"), ("column", "columns")):
+        for name, properties in current.get(section_key, {}).items():
+            design[str(name)] = {
+                "member_type": member_type,
+                **{key: value for key, value in properties.items() if key != "section"},
+            }
+    missing = [member.name for member in members if member.name not in design]
+    if missing:
+        raise ValueError(f"ETABS did not return current properties for members: {missing}")
+    return {member.name: design[member.name] for member in members}
+
+
 # ---------------------------------------------------------------------------
 # Phase B: tolerance expansion (pure, no ETABS calls)
 # ---------------------------------------------------------------------------
