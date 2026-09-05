@@ -78,6 +78,7 @@ from .rebar_sizes import (
 )
 from .structural_controls import (
 	DriftAnalysisLifecycle,
+	DriftAnalysisMode,
 	DriftColumns,
 	DriftEvaluationSession,
 	DriftPeriodMode,
@@ -152,6 +153,7 @@ __all__ = [
 	"PropertyGroup",
 	"run_concrete_optimization",
 	"DriftAnalysisLifecycle",
+	"DriftAnalysisMode",
 	"DriftColumns",
 	"DriftEvaluationSession",
 	"DriftPeriodMode",

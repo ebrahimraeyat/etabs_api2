@@ -15,6 +15,25 @@ from .contracts import ControlResult, EvaluationContext
 DriftResultProvider = Callable[[Any, Mapping[str, Any]], Any]
 TorsionResultProvider = Callable[[Any, Mapping[str, Any]], Any]
 DriftPeriodMode = Literal["reuse_initial", "per_candidate"]
+DriftAnalysisMode = Literal["model", "static", "dynamic"]
+
+
+def _resolve_analysis_mode(
+    settings: Mapping[str, Any],
+    analysis_mode: DriftAnalysisMode,
+) -> dict[str, Any]:
+    resolved = dict(settings)
+    if analysis_mode == "static":
+        resolved["dynamic_analysis_groupbox"] = False
+    elif analysis_mode == "dynamic":
+        resolved["dynamic_analysis_groupbox"] = True
+    return resolved
+
+
+def _validated_analysis_mode(analysis_mode: DriftAnalysisMode) -> DriftAnalysisMode:
+    if analysis_mode not in ("model", "static", "dynamic"):
+        raise ValueError("analysis_mode must be 'model', 'static', or 'dynamic'")
+    return analysis_mode
 
 
 @dataclass(frozen=True)
@@ -316,6 +335,7 @@ class DriftAnalysisLifecycle:
     torsional_penalty_factor: float = 3.0
     severe_penalty_factor: float = 10.0
     dynamic_story_threshold: int = 3
+    analysis_mode: DriftAnalysisMode = "model"
     drift_columns: DriftColumns = field(default_factory=DriftColumns)
     torsion_ratio_column: str = "Ratio"
 
@@ -328,9 +348,13 @@ class DriftAnalysisLifecycle:
             raise ValueError("dynamic_story_threshold must be at least 1")
         if not self.torsion_ratio_column:
             raise ValueError("torsion_ratio_column cannot be empty")
+        _validated_analysis_mode(self.analysis_mode)
 
     def prepare_analysis(self, context: EvaluationContext) -> None:
-        resolved_settings = _model_settings(context.etabs, self.settings)
+        resolved_settings = _resolve_analysis_mode(
+            _model_settings(context.etabs, self.settings),
+            self.analysis_mode,
+        )
         reference = self.session.reference_for(context, resolved_settings)
         context.cache["drift_lifecycle_settings"] = resolved_settings
         context.cache["drift_reference"] = reference
@@ -361,7 +385,7 @@ class DriftAnalysisLifecycle:
             ratio_column=self.torsion_ratio_column,
         )
         dynamic_requested = bool(resolved_settings.get("dynamic_analysis_groupbox", False))
-        if assessment is not None:
+        if assessment is not None and self.analysis_mode == "model":
             dynamic_requested = dynamic_requested or (
                 reference.no_story > self.dynamic_story_threshold
                 and assessment.severity != "regular"
@@ -481,6 +505,7 @@ def make_drift_control(
     result_provider: DriftResultProvider | None = None,
     torsion_result_provider: TorsionResultProvider | None = None,
     evaluation_session: DriftEvaluationSession | None = None,
+    analysis_mode: DriftAnalysisMode = "model",
     drift_columns: DriftColumns = DriftColumns(),
     torsion_ratio_column: str = "Ratio",
 ):
@@ -503,6 +528,7 @@ def make_drift_control(
         raise ValueError("Provide result_provider or evaluation_session, not both")
     if not torsion_ratio_column:
         raise ValueError("torsion_ratio_column cannot be empty")
+    _validated_analysis_mode(analysis_mode)
     session = evaluation_session
 
     def drift_control(context: EvaluationContext) -> ControlResult:
@@ -524,7 +550,10 @@ def make_drift_control(
                 limit=1.0,
                 details={"status": "missing_torsion_results"},
             )
-        resolved_settings = _model_settings(context.etabs, settings)
+        resolved_settings = _resolve_analysis_mode(
+            _model_settings(context.etabs, settings),
+            analysis_mode,
+        )
         if session is None:
             provider = result_provider or collect_drift_results
         else:
@@ -540,7 +569,7 @@ def make_drift_control(
             provider,
             torsion_assessment=torsion_assessment,
             dynamic_story_threshold=dynamic_story_threshold,
-            force_dynamic_for_torsion=force_dynamic_for_torsion,
+            force_dynamic_for_torsion=force_dynamic_for_torsion and analysis_mode == "model",
             drift_columns=drift_columns,
         )
         if numeric is None:

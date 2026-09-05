@@ -145,6 +145,81 @@ def test_drift_control_reports_missing_results_for_unknown_columns():
 
 
 @pytest.mark.unit
+@pytest.mark.parametrize(
+    ("analysis_mode", "model_dynamic", "expected_dynamic"),
+    (
+        ("static", True, False),
+        ("static", False, False),
+        ("dynamic", False, True),
+        ("model", True, True),
+    ),
+)
+def test_drift_control_analysis_mode_overrides_saved_model_setting(
+    analysis_mode,
+    model_dynamic,
+    expected_dynamic,
+):
+    seen = []
+    frame = pd.DataFrame({
+        "Story": ["S1"],
+        "Avg Drift": [0.008],
+        "Max Drift": [0.02],
+        "Ratio": [1.1],
+        "Allowable Drift": [0.01],
+    })
+
+    def provider(model, settings):
+        seen.append(bool(settings.get("dynamic_analysis_groupbox", False)))
+        return frame
+
+    etabs = SimpleNamespace(
+        get_settings_from_model=lambda: {
+            "no_of_story_x": 5,
+            "dynamic_analysis_groupbox": model_dynamic,
+        },
+    )
+
+    make_drift_control(
+        result_provider=provider,
+        torsion_result_provider=lambda model, settings: frame,
+        analysis_mode=analysis_mode,
+    )(_context(etabs))
+
+    assert seen == [expected_dynamic]
+
+
+@pytest.mark.unit
+def test_drift_control_static_mode_never_escalates_to_dynamic_results():
+    seen = []
+    torsion_frame = pd.DataFrame({"Story": ["S1"], "Ratio": [1.35]})
+
+    def provider(model, settings):
+        seen.append(bool(settings.get("dynamic_analysis_groupbox", False)))
+        return pd.DataFrame({
+            "Story": ["S1"],
+            "Avg Drift": [0.008],
+            "Max Drift": [0.02],
+            "Ratio": [1.35],
+            "Allowable Drift": [0.01],
+        })
+
+    etabs = SimpleNamespace(get_settings_from_model=lambda: {"no_of_story_x": 8})
+
+    result = make_drift_control(
+        result_provider=provider,
+        torsion_result_provider=lambda model, settings: torsion_frame,
+        analysis_mode="static",
+    )(_context(etabs))
+
+    assert seen == [False]
+    assert result.details["selected_drift_type"] == "Max Drift"
+
+    invalid_mode: Any = "auto"
+    with pytest.raises(ValueError, match="analysis_mode"):
+        make_drift_control(analysis_mode=invalid_mode)
+
+
+@pytest.mark.unit
 def test_drift_control_prefers_explicit_settings_and_falls_back_to_model_settings():
     calls = []
     frame = pd.DataFrame({
@@ -640,6 +715,29 @@ def test_drift_lifecycle_uses_current_results_and_only_runs_dynamic_when_require
     assert drift_reads[0][2] is False
     assert torsion.details["torsion_ratio"] == pytest.approx(torsion_ratio)
     assert drift.details["selected_drift_type"] == expected_drift_type
+
+
+@pytest.mark.unit
+def test_drift_lifecycle_static_mode_skips_the_dynamic_rerun():
+    etabs = FakeLifecycleEtabs(1.3)
+    settings = _reference_settings(no_of_story_x=5)
+    session = DriftEvaluationSession(period_mode="reuse_initial")
+    session.prepare(etabs, settings)
+    etabs.calls.clear()
+    lifecycle = DriftAnalysisLifecycle(
+        session=session,
+        settings=settings,
+        analysis_mode="static",
+    )
+    context = _context(etabs)
+
+    lifecycle.prepare_analysis(context)
+    lifecycle.after_analysis(context)
+    drift = make_drift_control(analysis_mode="static")(context)
+
+    assert etabs.calls.count("dynamic_analysis") == 0
+    assert context.cache["dynamic_analysis_required"] is False
+    assert drift.details["selected_drift_type"] == "Max Drift"
 
 
 @pytest.mark.unit
