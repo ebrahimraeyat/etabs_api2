@@ -39,6 +39,7 @@ class ETABSConcreteEvaluator:
         *,
         quantity_collector: Optional[QuantityCollector] = None,
         controls: Sequence[ControlSpec] = (),
+        fail_fast_hard_controls: bool = False,
         cancel_requested: Optional[CancellationPredicate] = None,
         progress_callback: Optional[ProgressCallback] = None,
         model_units: Optional[tuple[str, str]] = ("N", "mm"),
@@ -52,11 +53,14 @@ class ETABSConcreteEvaluator:
         control_names = [control.name for control in controls]
         if len(control_names) != len(set(control_names)):
             raise ValueError("Control names must be unique")
+        if not isinstance(fail_fast_hard_controls, bool):
+            raise TypeError("fail_fast_hard_controls must be a boolean")
         self.etabs = etabs
         self.apply_design = apply_design
         self.collect_evaluation = collect_evaluation
         self.quantity_collector = quantity_collector
         self.controls = tuple(controls)
+        self.fail_fast_hard_controls = fail_fast_hard_controls
         self.cancel_requested = cancel_requested
         self.progress_callback = progress_callback
         self.model_units = model_units
@@ -137,15 +141,20 @@ class ETABSConcreteEvaluator:
                 self.progress_callback(design, evaluation)
             return evaluation
 
+        quantity_collector = self.quantity_collector
+        if quantity_collector is None:
+            raise RuntimeError("quantity_collector is required for control evaluation")
         started = perf_counter()
-        quantities = self.quantity_collector(context)
+        quantities = quantity_collector(context)
         timings["quantities"] = perf_counter() - started
         if not isinstance(quantities, QuantityResult):
             raise TypeError("quantity_collector must return QuantityResult")
         evaluated_controls = {}
+        control_status = {}
         started = perf_counter()
-        for control in self.controls:
+        for control_index, control in enumerate(self.controls):
             if not control.enabled:
+                control_status[control.name] = "disabled"
                 continue
             try:
                 result = control.callback(context)
@@ -158,9 +167,20 @@ class ETABSConcreteEvaluator:
                 policy=control.policy,
                 penalty_weight=control.penalty_weight,
             )
+            control_status[control.name] = "passed" if result.passed else "failed"
+            if (
+                self.fail_fast_hard_controls
+                and control.policy == "hard"
+                and not result.passed
+            ):
+                for remaining in self.controls[control_index + 1:]:
+                    if remaining.enabled:
+                        control_status[remaining.name] = "skipped_after_hard_failure"
+                break
         timings["controls"] = perf_counter() - started
         details = dict(quantities.details)
         details["timings"] = dict(timings)
+        details["control_status"] = control_status
         evaluation = ConcreteEvaluation(
             rebar_quantity=quantities.rebar_quantity,
             concrete_quantity=quantities.concrete_quantity,

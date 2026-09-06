@@ -45,12 +45,16 @@ from .costs import (
 	make_column_pmm_control,
 )
 from .contracts import (
+	ControlConfiguration,
 	ControlResult,
+	ControlSetup,
 	ControlSpec,
+	DEFAULT_CONTROL_CONFIGURATIONS,
 	EvaluatedControl,
 	EvaluationContext,
 	OptimizationCancelled,
 	QuantityResult,
+	default_control_setup,
 )
 from .dgbm import DGBMSettings, dgbm
 from .etabs_evaluator import ETABSConcreteEvaluator
@@ -133,7 +137,11 @@ __all__ = [
 	"ConcreteOptimizationConfig",
 	"ConcreteDesignSpace",
 	"ControlResult",
+	"ControlConfiguration",
+	"ControlSetup",
 	"ControlSpec",
+	"DEFAULT_CONTROL_CONFIGURATIONS",
+	"default_control_setup",
 	"ControlLimits",
 	"DesignSpace",
 	"DiscreteVariable",

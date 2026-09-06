@@ -105,3 +105,70 @@ def test_dgbm_does_not_screen_before_observing_feasible_sample():
     assert result.metadata["best_feasible"] is False
     assert result.metadata["surrogate_fits"] == 0
     assert result.metadata["screened_candidates"] == 0
+
+
+@pytest.mark.unit
+def test_dgbm_rank_target_screens_while_every_sample_is_infeasible():
+    result = dgbm(
+        lambda candidate: FitnessValue(
+            objective=float(np.sum(candidate**2)),
+            hard_violation=0.1 + float(np.sum(candidate**2)),
+        ),
+        [-1, -1],
+        [1, 1],
+        settings=DGBMSettings(
+            optimization=OptimizationSettings(population_size=8, max_iterations=4, seed=8),
+            warmup_iterations=0,
+            minimum_samples=6,
+            retrain_interval=1,
+            exploration_rate=0,
+            n_estimators=20,
+            surrogate_target="rank",
+        ),
+    )
+
+    assert result.metadata["best_feasible"] is False
+    assert result.metadata["surrogate_target"] == "rank"
+    assert result.metadata["surrogate_fits"] > 0
+    assert result.metadata["screened_candidates"] > 0
+
+
+@pytest.mark.unit
+def test_dgbm_rank_target_trains_on_normalized_rank_positions():
+    recorded_targets = []
+
+    class RecordingModel:
+        def fit(self, candidates, target):
+            recorded_targets.append(np.asarray(target, dtype=float))
+            return self
+
+        def predict(self, candidates):
+            return np.zeros(len(candidates))
+
+    dgbm(
+        lambda candidate: FitnessValue(
+            objective=float(candidate[0]) + 1,
+            hard_violation=float(candidate[0]),
+        ),
+        [0],
+        [1],
+        settings=DGBMSettings(
+            optimization=OptimizationSettings(population_size=4, max_iterations=1, seed=2),
+            warmup_iterations=0,
+            minimum_samples=4,
+            retrain_interval=1,
+            surrogate_target="rank",
+        ),
+        model_factory=lambda n_estimators: RecordingModel(),
+    )
+
+    target = recorded_targets[0]
+    assert sorted(target.tolist()) == pytest.approx(
+        np.linspace(0, 1, target.size).tolist()
+    )
+
+
+@pytest.mark.unit
+def test_dgbm_settings_reject_unknown_surrogate_target():
+    with pytest.raises(ValueError, match="surrogate_target"):
+        DGBMSettings(surrogate_target="price").validate()

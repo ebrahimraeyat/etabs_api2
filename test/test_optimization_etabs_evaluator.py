@@ -183,6 +183,72 @@ def test_etabs_evaluator_skips_disabled_controls():
 
 
 @pytest.mark.unit
+def test_etabs_evaluator_stops_after_failed_hard_control_when_requested():
+    calls = []
+    etabs = FakeEtabs(calls)
+
+    def first_control(context):
+        calls.append("first")
+        return ControlResult(value=2.0, limit=1.0)
+
+    def second_control(context):
+        calls.append("second")
+        return ControlResult(value=0.5, limit=1.0)
+
+    evaluator = ETABSConcreteEvaluator(
+        etabs,
+        lambda model, design: None,
+        quantity_collector=lambda context: QuantityResult(rebar_quantity=10),
+        controls=(
+            ControlSpec("first", first_control, policy="hard"),
+            ControlSpec("second", second_control, policy="hard"),
+        ),
+        fail_fast_hard_controls=True,
+    )
+
+    result = evaluator({"B1.section": (500, 300)})
+
+    assert calls[-1] == "first"
+    assert set(result.controls) == {"first"}
+    assert result.details["control_status"] == {
+        "first": "failed",
+        "second": "skipped_after_hard_failure",
+    }
+
+
+@pytest.mark.unit
+def test_etabs_evaluator_keeps_full_control_evaluation_by_default():
+    calls = []
+    etabs = FakeEtabs(calls)
+
+    def first_control(context):
+        calls.append("first")
+        return ControlResult(value=2.0, limit=1.0)
+
+    def second_control(context):
+        calls.append("second")
+        return ControlResult(value=0.5, limit=1.0)
+
+    evaluator = ETABSConcreteEvaluator(
+        etabs,
+        lambda model, design: None,
+        quantity_collector=lambda context: QuantityResult(rebar_quantity=10),
+        controls=(
+            ControlSpec("first", first_control, policy="hard"),
+            ControlSpec("second", second_control, policy="hard"),
+        ),
+    )
+
+    result = evaluator({"B1.section": (500, 300)})
+
+    assert calls[-2:] == ["first", "second"]
+    assert result.details["control_status"] == {
+        "first": "failed",
+        "second": "passed",
+    }
+
+
+@pytest.mark.unit
 def test_etabs_evaluator_runs_analysis_hooks_with_shared_context():
     calls = []
     etabs = FakeEtabs(calls)

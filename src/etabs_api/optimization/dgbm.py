@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Literal, Optional
 
 import numpy as np
 
@@ -33,6 +33,7 @@ class DGBMSettings:
     promising_margin: float = 0.25
     minimum_real_evaluations_per_iteration: int = 1
     n_estimators: int = 100
+    surrogate_target: Literal["value", "rank"] = "value"
 
     def validate(self) -> None:
         self.optimization.validate()
@@ -50,6 +51,8 @@ class DGBMSettings:
             raise ValueError("minimum_real_evaluations_per_iteration must be at least 1")
         if self.n_estimators < 1:
             raise ValueError("n_estimators must be at least 1")
+        if self.surrogate_target not in ("value", "rank"):
+            raise ValueError("surrogate_target must be 'value' or 'rank'")
 
 
 def _lightgbm_factory(n_estimators: int) -> Any:
@@ -113,6 +116,7 @@ def dgbm(
     samples: list[Candidate] = []
     sample_fitness: list[float] = []
     sample_feasibility: list[bool] = []
+    sample_ranks: list[tuple[float, float, float]] = []
     evaluations = 0
     surrogate_fits = 0
     screened_candidates = 0
@@ -145,20 +149,35 @@ def dgbm(
         samples.append(prepared.copy())
         sample_fitness.append(fitness.value)
         sample_feasibility.append(fitness.feasible)
+        sample_ranks.append(fitness.rank)
         if optimization.cache_evaluations:
             cache[key] = fitness
         return prepared, fitness, True
+
+    def training_target() -> Optional[Candidate]:
+        if settings.surrogate_target == "rank":
+            # Normalized rank positions keep screening usable while every sample is infeasible.
+            if len(set(sample_ranks)) < 2:
+                return None
+            order = sorted(range(len(sample_ranks)), key=lambda index: sample_ranks[index])
+            positions = np.empty(len(order), dtype=float)
+            positions[order] = np.arange(len(order), dtype=float) / (len(order) - 1)
+            return positions
+        if not any(sample_feasibility):
+            return None
+        if np.unique(sample_fitness).size < 2:
+            return None
+        return np.asarray(sample_fitness, dtype=float)
 
     def fit_surrogate() -> Any:
         nonlocal surrogate_fits, last_fit_evaluation_count
         if len(samples) < settings.minimum_samples:
             return None
-        if not any(sample_feasibility):
-            return None
-        if np.unique(sample_fitness).size < 2:
+        target = training_target()
+        if target is None:
             return None
         model = make_model(settings.n_estimators)
-        model.fit(np.asarray(samples), np.asarray(sample_fitness))
+        model.fit(np.asarray(samples), target)
         surrogate_fits += 1
         last_fit_evaluation_count = evaluations
         return model
@@ -230,9 +249,14 @@ def dgbm(
                 dtype=float,
             )
             tolerance = max(abs(best_fitness), 1.0) * settings.promising_margin
+            threshold = (
+                settings.promising_margin
+                if settings.surrogate_target == "rank"
+                else best_fitness + tolerance
+            )
             selected_indices = set()
             for proposal_index, prediction in enumerate(predictions):
-                if prediction <= best_fitness + tolerance:
+                if prediction <= threshold:
                     selected_indices.add(proposal_index)
                 elif rng.random() < settings.exploration_rate:
                     selected_indices.add(proposal_index)
@@ -298,6 +322,7 @@ def dgbm(
             "best_feasible": best_value.feasible,
             "best_hard_violation": best_value.hard_violation,
             "surrogate_fits": surrogate_fits,
+            "surrogate_target": settings.surrogate_target,
             "screened_candidates": screened_candidates,
             "explored_candidates": explored_candidates,
             "forced_candidates": forced_candidates,
