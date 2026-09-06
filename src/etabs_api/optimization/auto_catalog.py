@@ -103,15 +103,25 @@ class AutoCatalogConfig:
 # Phase A: read current model state
 # ---------------------------------------------------------------------------
 
+class UnsupportedMemberSection(ValueError):
+    """A member's section cannot be described by the auto-catalog variables."""
+
+
 def read_current_member_properties(
     etabs: Any,
     beam_names: Sequence[str] | None = None,
     column_names: Sequence[str] | None = None,
+    *,
+    skip_unsupported: bool = False,
 ) -> dict[str, dict[str, dict[str, Any]]]:
     """Read current section/rebar/material values for beams and columns.
 
     ``beam_names``/``column_names`` default to every concrete beam/column in
     the model (via ``FrameObj.get_beams_columns``) when omitted.
+
+    Only rectangular concrete sections can be described by the catalog
+    variables; set ``skip_unsupported`` to drop other members instead of
+    raising :class:`UnsupportedMemberSection`.
     """
     if beam_names is None or column_names is None:
         auto_beams, auto_columns = etabs.frame_obj.get_beams_columns(type_=2)
@@ -124,17 +134,46 @@ def read_current_member_properties(
     etabs.set_current_unit('N', 'mm')
     sap_model = etabs.SapModel
     return {
-        "beams": {
-            name: _read_beam_properties(etabs, sap_model, name) for name in resolved_beam_names
-        },
-        "columns": {
-            name: _read_column_properties(etabs, sap_model, name) for name in resolved_column_names
-        },
+        "beams": _read_members(
+            _read_beam_properties, etabs, sap_model, resolved_beam_names, skip_unsupported,
+        ),
+        "columns": _read_members(
+            _read_column_properties, etabs, sap_model, resolved_column_names, skip_unsupported,
+        ),
     }
+
+
+def _read_members(
+    reader: Callable[[Any, Any, str], dict[str, Any]],
+    etabs: Any,
+    sap_model: Any,
+    member_names: Sequence[str],
+    skip_unsupported: bool,
+) -> dict[str, dict[str, Any]]:
+    properties: dict[str, dict[str, Any]] = {}
+    for name in member_names:
+        try:
+            properties[name] = reader(etabs, sap_model, name)
+        except UnsupportedMemberSection:
+            if not skip_unsupported:
+                raise
+    return properties
 
 
 def _section_name(sap_model: Any, member_name: str) -> str:
     return sap_model.FrameObj.GetSection(member_name)[0]
+
+
+def _read_rectangle(etabs: Any, section: str, member_name: str) -> tuple[str, float, float]:
+    rectangle = etabs.prop_frame.get_rectangle(section)
+    if rectangle is None:
+        raise UnsupportedMemberSection(
+            f"Member {member_name!r} uses section {section!r}, which ETABS did not return as a"
+            " rectangular section. The auto catalog only supports rectangular concrete sections;"
+            " pass skip_unsupported=True to ignore such members."
+        )
+    _, material, height, width, *_ = rectangle
+    return material, float(height), float(width)
 
 
 def _resolve_bar_size(etabs: Any, rebar_name: str) -> int:
@@ -148,13 +187,18 @@ def _resolve_bar_size(etabs: Any, rebar_name: str) -> int:
 
 def _read_beam_properties(etabs: Any, sap_model: Any, member_name: str) -> dict[str, Any]:
     section = _section_name(sap_model, member_name)
-    _, material, height, width, *_ = etabs.prop_frame.get_rectangle(section)
-    rebar_material = etabs.prop_frame.get_rebar_beam(section)[0]
-    fy, _ = etabs.material.get_rebar_fy_fu(rebar_material)
+    material, height, width = _read_rectangle(etabs, section, member_name)
+    rebar = etabs.prop_frame.get_rebar_beam(section)
+    if rebar is None:
+        raise UnsupportedMemberSection(
+            f"Beam {member_name!r} uses section {section!r}, which has no concrete beam rebar"
+            " data. Pass skip_unsupported=True to ignore such members."
+        )
+    fy, _ = etabs.material.get_rebar_fy_fu(rebar[0])
     return {
         "section": section,
-        "width": float(width),
-        "height": float(height),
+        "width": width,
+        "height": height,
         "concrete_fc": float(etabs.material.get_fc(material)),
         "rebar_fy": float(fy),
     }
@@ -162,13 +206,18 @@ def _read_beam_properties(etabs: Any, sap_model: Any, member_name: str) -> dict[
 
 def _read_column_properties(etabs: Any, sap_model: Any, member_name: str) -> dict[str, Any]:
     section = _section_name(sap_model, member_name)
-    _, material, height, width, *_ = etabs.prop_frame.get_rectangle(section)
+    material, height, width = _read_rectangle(etabs, section, member_name)
     rebar = etabs.prop_frame.get_rebar_column(section)
+    if rebar is None:
+        raise UnsupportedMemberSection(
+            f"Column {member_name!r} uses section {section!r}, which has no concrete column rebar"
+            " data. Pass skip_unsupported=True to ignore such members."
+        )
     fy, _ = etabs.material.get_rebar_fy_fu(rebar[0])
     return {
         "section": section,
-        "width": float(width),
-        "height": float(height),
+        "width": width,
+        "height": height,
         "concrete_fc": float(etabs.material.get_fc(material)),
         "rebar_fy": float(fy),
         "longitudinal_bar_size": _resolve_bar_size(etabs, rebar[8]),
@@ -337,9 +386,12 @@ def generate_editable_catalog(
     column_names: Sequence[str] | None = None,
     config: AutoCatalogConfig = AutoCatalogConfig(),
     json_path: Union[str, Path, None] = None,
+    skip_unsupported: bool = False,
 ) -> Path:
     """Read the model, expand tolerances, and save the editable catalog as JSON."""
-    current = read_current_member_properties(etabs, beam_names, column_names)
+    current = read_current_member_properties(
+        etabs, beam_names, column_names, skip_unsupported=skip_unsupported,
+    )
     expanded = expand_property_catalogs(current, config)
     resolved_path = Path(json_path) if json_path is not None else Path(
         etabs.get_json_file_path_for_table_results('auto_catalog.json')

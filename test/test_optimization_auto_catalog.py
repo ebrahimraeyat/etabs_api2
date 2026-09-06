@@ -10,6 +10,7 @@ from etabs_api.optimization import (
     ConcreteMember,
     PropertyGroup,
     StepTolerance,
+    UnsupportedMemberSection,
     build_property_groups_from_catalog,
     build_property_groups_from_catalog_file,
     expand_property_catalogs,
@@ -196,6 +197,52 @@ def test_read_current_concrete_design_flattens_requested_members():
             "rebar_fy": 400.0,
         },
     }
+
+
+@pytest.mark.unit
+def test_read_current_member_properties_reports_non_rectangular_section():
+    etabs, rectangles, rebar_beams, rebar_columns, fc_by_material, fy_fu_by_rebar, rebar_areas = (
+        _make_etabs(beams=[("B1", "SecB1")])
+    )
+    # ETABS returns a nonzero code for non-rectangular sections, so the wrapper yields None.
+    rectangles["SecB1"] = None
+
+    with pytest.raises(UnsupportedMemberSection, match="'B1'.*'SecB1'.*rectangular"):
+        read_current_member_properties(etabs, beam_names=["B1"], column_names=[])
+
+
+@pytest.mark.unit
+def test_read_current_member_properties_reports_missing_beam_rebar_data():
+    etabs, rectangles, rebar_beams, rebar_columns, fc_by_material, fy_fu_by_rebar, rebar_areas = (
+        _make_etabs(beams=[("B1", "SecB1")])
+    )
+    rectangles["SecB1"] = _rectangle("Conc30", 500.0, 300.0)
+    rebar_beams["SecB1"] = None
+    fc_by_material["Conc30"] = 30.0
+
+    with pytest.raises(UnsupportedMemberSection, match="no concrete beam rebar"):
+        read_current_member_properties(etabs, beam_names=["B1"], column_names=[])
+
+
+@pytest.mark.unit
+def test_read_current_member_properties_can_skip_unsupported_members():
+    etabs, rectangles, rebar_beams, rebar_columns, fc_by_material, fy_fu_by_rebar, rebar_areas = (
+        _make_etabs(beams=[("B1", "SecB1"), ("B2", "SecB2")], columns=[("C1", "SecC1")])
+    )
+    rectangles["SecB1"] = None
+    rectangles["SecB2"] = _rectangle("Conc30", 500.0, 300.0)
+    rectangles["SecC1"] = _rectangle("Conc30", 600.0, 500.0)
+    rebar_beams["SecB2"] = ("A400",)
+    rebar_columns["SecC1"] = None
+    fc_by_material["Conc30"] = 30.0
+    fy_fu_by_rebar["A400"] = (400.0, 600.0)
+
+    current = read_current_member_properties(
+        etabs, beam_names=["B1", "B2"], column_names=["C1"], skip_unsupported=True,
+    )
+
+    assert set(current["beams"]) == {"B2"}
+    assert current["columns"] == {}
 
 
 @pytest.mark.unit
