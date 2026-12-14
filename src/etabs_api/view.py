@@ -23,19 +23,29 @@ class View:
     def show_frame(
             self,
             name : str,
+            refresh : bool = True,
             ):
+        '''
+        Select a frame.
+
+        refresh: repaint the view now. Pass False when a caller selects many
+            frames in a row (a table whose rows are clicked) and wants to pay
+            for RefreshView once instead of on every call.
+        '''
         self.SapModel.SelectObj.ClearSelection()
         self.SapModel.FrameObj.SetSelected(name, True)
-        self.refresh_view()
+        if refresh:
+            self.refresh_view()
         return True
-    
+
     def show_frame_with_lable_and_story(
             self,
             label : str,
             story : str,
+            refresh : bool = True,
             ):
         name = self.SapModel.FrameObj.GetNameFromLabel(label, story)[0]
-        return self.show_frame(name)
+        return self.show_frame(name, refresh=refresh)
     
     def show_frames(
             self,

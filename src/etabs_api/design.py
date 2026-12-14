@@ -1055,6 +1055,42 @@ class Design:
         cols = ['PMMRatio', 'Station']
         df[cols] = df[cols].astype(float).round(2)
         return df
+
+    def get_concrete_columns_pmm_summary(self,
+                                         columns: Union[list, None]=['Story',	'Label', 'UniqueName', 'DesignSect', 'PMMRatio', 'PMMCombo', 'Station'],
+                                         group_columns: Union[list, None]=None,
+                                         ):
+        '''
+        Return one row per column, keeping the governing (maximum) PMMRatio.
+
+        The design summary table has a row per station and combination, so a
+        single column shows up many times. A check, a report or a table view
+        needs the worst row only.
+
+        columns: which table columns to read. None reads all of them.
+        group_columns: the columns that identify one column. Defaults to
+            Story, Label, UniqueName, DesignSect — whichever exist.
+        Returns None when the design summary table is missing.
+        '''
+        df = self.get_concrete_columns_pmm_table(columns=columns)
+        if df is None or df.empty:
+            return df
+        if 'PMMRatio' not in df.columns:
+            return df
+        if group_columns is None:
+            group_columns = [
+                col for col in ('Story', 'Label', 'UniqueName', 'DesignSect')
+                if col in df.columns
+            ]
+        if not group_columns:
+            return df
+        df = df.copy()
+        df['PMMRatio'] = pd.to_numeric(df['PMMRatio'], errors='coerce')
+        valid = df[df['PMMRatio'].notna()]
+        if valid.empty:
+            return df
+        idx = valid.groupby(group_columns, dropna=False)['PMMRatio'].idxmax()
+        return df.loc[idx].reset_index(drop=True)
         
 def get_deflection_check_result(
     def1: float,
