@@ -756,6 +756,33 @@ class Area:
         text += f'lambda = 2 / (1 + 50 x rho) = 2 / (1 + 50 x {rho:.4f}) = {landa:.2f}'
         print(f'\n{rho=}\n{landa=}')
         print("Create nonlinear load cases ...")
+        lc1, lc2, lc3 = self.create_deflection_combinations(
+            dead=dead,
+            supper_dead=supper_dead,
+            lives=lives,
+            lives_percentage=lives_percentage,
+            landa=landa,
+            )
+        self.etabs.run_analysis()
+        return text
+
+    def create_deflection_combinations(
+        self,
+        dead: list,
+        supper_dead: list,
+        lives: list,
+        lives_percentage: float = 0.25,
+        landa: float = 2.0,
+    ):
+        '''Create the nonlinear load cases and the deflection1/deflection2 combos.
+
+        dead, supper_dead, lives: load pattern names, as get_deflection_of_slab takes them
+        lives_percentage: share of the live load in the short-term case
+        landa: long-term multiplier, 2 / (1 + 50 x rho)
+
+        Returns (lc1, lc2, lc3). The load cases are marked for analysis but the
+        analysis itself is the caller's job.
+        '''
         lc1, lc2, lc3 = self.etabs.database.create_nonlinear_loadcases(
             dead=dead,
             supper_dead=supper_dead,
@@ -775,8 +802,7 @@ class Area:
             self.etabs.analyze.set_load_cases_to_analyze((lc1, lc2, lc3))
         else:
             self.etabs.analyze.set_load_cases_to_analyze((lc1, lc2))
-        self.etabs.run_analysis()
-        return text
+        return lc1, lc2, lc3
     
     def get_mesh_results(self,
                          slabs: list,
