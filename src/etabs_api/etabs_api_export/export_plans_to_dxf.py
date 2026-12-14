@@ -513,9 +513,10 @@ def _add_bar_label(msp, text: str, x1: float, y1: float, x2: float, y2: float, l
     angle = math.degrees(math.atan2(y2 - y1, x2 - x1))
     tx = (x1 + x2) / 2.0
     ty = (y1 + y2) / 2.0
+    ezdxf = _get_ezdxf()
     label = msp.add_text(text, dxfattribs={'layer': layer_name, 'height': 180.0, 'style': 'ROMANT'})
     label.dxf.rotation = angle
-    label.set_placement((tx, ty), attachment_point=5)
+    label.set_placement((tx, ty), align=ezdxf.enums.TextEntityAlignment.MIDDLE_CENTER)
 
 
 def add_text_along_line(x1, y1, x2, y2, block, text_top, text_bottom, 
@@ -776,7 +777,7 @@ def export_to_dxf_beam_rebars(
                     x_coeff=x_coeff,
                 )
         xmin, ymin, xmax, ymax = etabs.story.get_story_boundbox(story, len_unit='m')
-        block.add_text(f"Elevation: {int(level * 100)}", dxfattribs={'height': .30, 'style': 'ROMANT'}).set_pos((block_dx + (xmax - xmin) / 2, ymin - 1))
+        block.add_text(f"Elevation: {int(level * 100)}", dxfattribs={'height': .30, 'style': 'ROMANT'}).set_placement((block_dx + (xmax - xmin) / 2, ymin - 1))
         block_dx += xmax * 1.2
         msp.add_blockref(block_name, (0 , 0))
     dwg.saveas(filename)
