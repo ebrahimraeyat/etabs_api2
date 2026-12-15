@@ -612,15 +612,21 @@ optimization run. It does **not** reuse candidate analysis results. Use
 candidate when maximum period fidelity is required. Reuse is rejected if the
 model path or relevant settings change.
 
-`make_joint_shear_control(limit=1.0, settings=None)` reads the saved GUI
-settings from ETABS when no dictionary is supplied (same as the drift
-control) and calls `EtabsModel.get_x_and_y_system_ductility` to determine the
-governing joint-shear `structure_type`: `"Sway Intermediate"` when either
-direction is `"M"`, otherwise `"Sway Special"`. It then calls
-`create_joint_shear_bcc_file` with that `structure_type`, `open_main_file=True`,
-and `create_file=True`, so ETABS applies the matching phi and framing-type
-overrides in a separate `js` file before reopening the main file. The control
-compares the maximum of `JSMajRatio` and `JSMinRatio` with its limit.
+`make_joint_shear_control(limit=1.0, settings=None)` checks the beam-column
+joint shear ratios. By default (`source="api"`) it runs
+`etabs.joint_shear` (`JointShearChecker`, ACI 318-19 §18.8 computed from the
+model) and compares the maximum of its `Ratio` column with the limit; the
+ductility level comes from `EtabsModel.get_x_and_y_system_ductility` —
+`"intermediate"` (φ=0.75) when either direction is `"M"`, otherwise
+`"high"` (φ=0.85). This is much cheaper than the ETABS path, which saves a
+`js` copy of the model, changes the framing type, runs a design and reopens
+the main file.
+
+`source="etabs"` keeps that ETABS built-in behaviour for tools that still
+want it: it calls `create_joint_shear_bcc_file` with the matching
+`structure_type` (and optionally `ratio_columns=("BCMajRatio", "BCMinRatio")`
+for a strong-column/weak-beam control) and compares the maximum of
+`JSMajRatio`/`JSMinRatio` with its limit.
 
 Save the example as a script in the higher-level application and run it with
 the same environment in which `etabs_api` is installed:

@@ -36,6 +36,7 @@ from .func import Func
 from .pier import Pier
 from .shearwall import ShearWall
 from .visualization import Visualization
+from .joint_shear import JointShearChecker
 
 __all__ = ['EtabsModel']
 
@@ -146,6 +147,10 @@ class EtabsModel:
             self.pier = Pier(self)
             self.shearwall = ShearWall(self)
             self.visualization = Visualization(self, self.SapModel)
+            # ACI 318-19 §18.8 joint-shear check computed from the model data
+            # (method A).  `create_joint_shear_bcc_file` below is the ETABS
+            # built-in alternative for the graphical tools.
+            self.joint_shear = JointShearChecker(self)
             try:
                 from .controls_input import ControlsInput
                 self.controls_input = ControlsInput(self)
@@ -1280,6 +1285,15 @@ class EtabsModel:
         open_main_file: bool =  False,
         create_file: bool = True,
         ):
+        '''
+        ETABS built-in joint-shear ratios (BCC table).
+
+        This is the software's own route: it saves a copy named ``file_name``,
+        sets the framing type/phi, runs a design and reopens the main file.
+        For an in-process ACI 318-19 §18.8 check use ``self.joint_shear``
+        (``JointShearChecker``) instead, which is what the optimization
+        controls use by default.
+        '''
         version = self.etabs_main_version
         if create_file:
             # get main file path

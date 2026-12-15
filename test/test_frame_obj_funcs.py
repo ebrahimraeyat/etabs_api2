@@ -2,11 +2,14 @@ import sys
 from pathlib import Path
 
 import numpy as np
+import pytest
 
 etabs_api_path = Path(__file__).parent.parent / 'src' / 'etabs_api'
 sys.path.insert(0, str(etabs_api_path))
 
 import frame_obj_funcs as fof
+
+pytestmark = pytest.mark.unit
 
 
 def test_get_beam_continuity():
@@ -123,8 +126,87 @@ def test_get_vu_column_due_to_beams_mn_or_mpr():
     axis_minus_mn_bot = 2393806
     h_column_bot = 300
     h_column_top = 300
-    ret = fof.get_vu_column_due_to_beams_mn_or_mpr(axis_plus_mn_top, axis_plus_mn_bot, axis_minus_mn_top, axis_minus_mn_bot, h_column_bot, h_column_top)
-    np.testing.assert_allclose(ret, 13334, atol=1)
+    ret = fof.get_vu_column_due_to_beams_mn_or_mpr(
+        axis_plus_mn_top, axis_plus_mn_bot, axis_minus_mn_top, axis_minus_mn_bot,
+        h_column_bot, h_column_top, moment_mode="max",
+    )
+    # max(Mn1, Mn2) / (L1 + L2) — no factor of two (Mohaseb2000 / 352R Fig. 15)
+    np.testing.assert_allclose(ret, 4000234 / 600, atol=1)
+
+    summed = fof.get_vu_column_due_to_beams_mn_or_mpr(
+        axis_plus_mn_top, axis_plus_mn_bot, axis_minus_mn_top, axis_minus_mn_bot,
+        h_column_bot, h_column_top,
+    )
+    np.testing.assert_allclose(summed, (3822820 + 4000234) / 600, atol=1)
+
+def test_get_vu_column_uses_both_moments_over_the_total_column_length():
+    # Mohaseb2000: V_col = (Mn1 + Mn2) / (L1 + L2), no factor of two.
+    moments = (1429014, 3049363, 950871, 2393806)
+    mn1 = moments[0] + moments[3]
+    mn2 = moments[1] + moments[2]
+
+    got = fof.get_vu_column_due_to_beams_mn_or_mpr(*moments, 3000, 3000)
+    np.testing.assert_allclose(got, (mn1 + mn2) / 6000, rtol=1e-9)
+
+    # Roof joint: L1 = 0, so the same expression reduces to M / L2.
+    roof = fof.get_vu_column_due_to_beams_mn_or_mpr(*moments, 3000, 0)
+    np.testing.assert_allclose(roof, (mn1 + mn2) / 3000, rtol=1e-9)
+
+
+def test_get_vu_column_max_mode_takes_the_governing_direction():
+    moments = (1429014, 3049363, 950871, 2393806)
+    mn1 = moments[0] + moments[3]
+    mn2 = moments[1] + moments[2]
+
+    got = fof.get_vu_column_due_to_beams_mn_or_mpr(
+        *moments, 3000, 3000, moment_mode="max"
+    )
+    np.testing.assert_allclose(got, max(mn1, mn2) / 6000, rtol=1e-9)
+
+    with pytest.raises(ValueError, match="moment_mode"):
+        fof.get_vu_column_due_to_beams_mn_or_mpr(*moments, 3000, 3000, moment_mode="gi")
+
+def test_roof_joint_is_not_a_continuous_column():
+    inp = dict(
+        fc=25.0, fy=400.0,
+        b_col=500.0, h_col=500.0, confinement_column_width=500.0,
+        h_col_top=3000.0, h_col_bottom=3000.0,
+        b_beam_plus=300.0, h_beam_plus=500.0,
+        d_beam_plus_top=440.0, d_beam_plus_bot=440.0,
+        as_beam_plus_top=1500.0, as_beam_plus_bot=800.0,
+        l_beam_plus=5000.0,
+        b_beam_minus=300.0, h_beam_minus=500.0,
+        d_beam_minus_top=440.0, d_beam_minus_bot=440.0,
+        as_beam_minus_top=1500.0, as_beam_minus_bot=800.0,
+        l_beam_minus=5000.0,
+        transverse_beam_widths_face1=[400.0],
+        transverse_beam_widths_face2=[400.0],
+        beam_continuous_override=True,
+    )
+    interior = fof.joint_shear_check(fof.JointShearInputs(**inp))
+    roof = fof.joint_shear_check(
+        fof.JointShearInputs(
+            **{**inp, "h_col_top": 0.0, "column_above_exists": False}
+        )
+    )
+
+    assert interior.column_continuous is True
+    assert interior.alpha == pytest.approx(1.7)
+    assert roof.column_above_exists is False
+    assert roof.column_continuous is False
+    # Confined + continuous beams, column not continuous → α = 1.2
+    assert roof.alpha == pytest.approx(1.2)
+    # V_col = (Mn1 + Mn2)/L with no factor of two: the roof joint only has the
+    # column below, so its denominator is halved → twice the interior V_col.
+    assert roof.v_col == pytest.approx(2 * interior.v_col)
+
+
+def test_confinement_uses_the_loading_direction_dimension():
+    # Transverse beams brace the faces normal to the perpendicular axis, whose
+    # width is the column dimension along the loading direction.
+    assert fof.get_joint_confinement([600.0], [600.0], column_width=800.0, confinement_ratio=0.75) is True
+    assert fof.get_joint_confinement([500.0], [500.0], column_width=800.0, confinement_ratio=0.75) is False
+    assert fof.get_joint_confinement([300.0], [300.0], column_width=400.0, confinement_ratio=0.75) is True
 
 def test_get_max_allowed_rebar_distance_due_to_crack_control():
     transver_rebar_sizes=(10,10,10,10,12,12)
@@ -274,7 +356,7 @@ def test_joint_shear_check_intermediate_not_confined():
     inp = fof.JointShearInputs(
         ductility='intermediate',
         fc=29.4, fy=392.0,
-        b_col=500, h_col=500, b_col_perp=500,
+        b_col=500, h_col=500, confinement_column_width=500,
         h_col_top=3700, h_col_bottom=3700,
         b_beam_plus=450, h_beam_plus=450,
         d_beam_plus_top=385, d_beam_plus_bot=385,
@@ -335,7 +417,7 @@ def test_joint_shear_check_high_confined():
     inp = fof.JointShearInputs(
         ductility='high',
         fc=35.0, fy=420.0,
-        b_col=600, h_col=600, b_col_perp=600,
+        b_col=600, h_col=600, confinement_column_width=600,
         h_col_top=3200, h_col_bottom=3200,
         b_beam_plus=350, h_beam_plus=600,
         d_beam_plus_top=535, d_beam_plus_bot=535,
@@ -384,7 +466,7 @@ def test_joint_shear_check_uses_beam_specific_fy():
         ductility="intermediate",
         fc=30.0, fy=400.0,
         fy_beam_plus=500.0, fy_beam_minus=420.0,
-        b_col=500.0, h_col=500.0, b_col_perp=500.0,
+        b_col=500.0, h_col=500.0, confinement_column_width=500.0,
         h_col_top=3000.0, h_col_bottom=3000.0,
         b_beam_plus=300.0, h_beam_plus=500.0,
         d_beam_plus_top=450.0, d_beam_plus_bot=450.0,
@@ -412,7 +494,7 @@ def test_joint_shear_check_alpha_table_override():
     inp = fof.JointShearInputs(
         ductility='intermediate',
         fc=30.0, fy=400.0,
-        b_col=500, h_col=500, b_col_perp=500,
+        b_col=500, h_col=500, confinement_column_width=500,
         h_col_top=3000, h_col_bottom=3000,
         b_beam_plus=300, h_beam_plus=500,
         d_beam_plus_top=440, d_beam_plus_bot=440,
@@ -455,7 +537,7 @@ def test_joint_shear_check_continuity_auto():
     inp = fof.JointShearInputs(
         ductility='intermediate',
         fc=25.0, fy=400.0,
-        b_col=500, h_col=500, b_col_perp=500,
+        b_col=500, h_col=500, confinement_column_width=500,
         h_col_top=400,   # < h_col=500 → column NOT continuous
         h_col_bottom=3000,
         b_beam_plus=300, h_beam_plus=600,

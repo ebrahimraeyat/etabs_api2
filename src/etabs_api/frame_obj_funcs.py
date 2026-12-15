@@ -60,11 +60,24 @@ class JointShearInputs:
     # --- Column cross-section (in the loading direction) -------------------
     b_col: float = 500.0   # mm – column width  (perpendicular to loading)
     h_col: float = 500.0   # mm – column depth  (in loading direction) = joint depth h
-    b_col_perp: float = 500.0  # mm – column width in the perpendicular direction
+    confinement_column_width: float = 500.0
+    """mm – column dimension *along the loading direction* (= h_col).  The
+    transverse beams brace the faces normal to the perpendicular axis, whose
+    width is this dimension, so confinement compares their widths with
+    0.75 × this value (ACI 318-19 §18.8.4.1 / 352R)."""
 
     # --- Column clear heights ----------------------------------------------
-    h_col_top: float = 3000.0    # mm – clear height of column above joint
-    h_col_bottom: float = 3000.0  # mm – clear height of column below joint
+    # Lengths of the columns meeting the joint, as used for continuity and for
+    # V_col = (Mn1 + Mn2) / (h_col_top + h_col_bottom).  Mohaseb2000 divides by
+    # the full (node-to-node) column length; h_col_top is 0 at a roof joint.
+    h_col_top: float = 3000.0    # mm – length of the column above the joint (0 if none)
+    h_col_bottom: float = 3000.0  # mm – length of the column below the joint
+    column_above_exists: bool = True
+    """False at a roof/top joint, where no column continues above the joint."""
+    v_col_moment_mode: str = "sum"
+    """Numerator of V_col: ``"sum"`` (Mohaseb2000: Mn1 + Mn2 — the project's
+    reference for verification) or ``"max"`` (only the governing loading
+    direction, which gives a larger V_u)."""
 
     # --- Beam in + direction (right / above) --------------------------------
     b_beam_plus: float = 300.0   # mm
@@ -113,6 +126,7 @@ class JointShearResult:
     a_j: float = 0.0     # mm² – effective joint area
 
     # --- Status flags ------------------------------------------------------
+    column_above_exists: bool = True
     column_continuous: bool = False
     beam_continuous: bool = False
     confined: bool = False
@@ -158,6 +172,7 @@ class JointShearResult:
             "  ACI 318-19 §18.8  —  Joint Shear Check Summary",
             "=" * 62,
             f"  Ductility level           : {self.ductility.capitalize()}",
+            f"  Column above joint        : {self.column_above_exists}",
             f"  Column continuous         : {self.column_continuous}",
             f"  Beam continuous           : {self.beam_continuous}",
             f"  Confined                  : {self.confined}",
@@ -193,14 +208,14 @@ class JointShearResult:
 def get_joint_confinement(
     transverse_beam_widths_face1: list,
     transverse_beam_widths_face2: list,
-    b_col_perp: float,
+    column_width: float,
     confinement_ratio: float = 0.75,
 ) -> bool:
     """
     Return True if the joint is "confined" in the perpendicular direction.
 
     ACI 318-19 §18.8.4.1: a joint face is considered braced if at least one
-    transverse beam with width ≥ ``confinement_ratio`` × ``b_col_perp``
+    transverse beam with width ≥ ``confinement_ratio`` × ``column_width``
     frames into that face.  Both opposite faces must be braced for confinement.
 
     Parameters
@@ -209,12 +224,14 @@ def get_joint_confinement(
         Widths (mm) of transverse beams on face 1 (one side).
     transverse_beam_widths_face2 : list of float
         Widths (mm) of transverse beams on face 2 (opposite side).
-    b_col_perp : float
-        Column width (mm) in the direction perpendicular to loading.
+    column_width : float
+        Column dimension (mm) along the loading direction.  A transverse beam
+        (perpendicular to the loading direction) braces a face of the column
+        whose width is this dimension.
     confinement_ratio : float
         Minimum required beam-width / column-width ratio (default 0.75).
     """
-    min_width = confinement_ratio * b_col_perp
+    min_width = confinement_ratio * column_width
 
     def _face_ok(widths):
         return bool(widths) and any(w >= min_width for w in widths)
@@ -271,18 +288,25 @@ def joint_shear_check(
     b_e_candidates = [
         b_beam_avg + h,           # ACI 318-19 §18.8.4.4 (a)
         b_beam_avg + 2 * x_avg,  # ACI 318-19 §18.8.4.4 (b)
-        inp.b_col_perp,           # ACI 318-19 §18.8.4.4 (c)
+        inp.b_col,                # ACI 318-19 §18.8.4.4 (c)
     ]
     res.b_e = min(b_e_candidates)
     res.a_j = res.b_e * h
 
     # ------------------------------------------------------------------ Step 2: continuity & confinement
+    res.column_above_exists = inp.column_above_exists
+
     # Column continuity (axis being investigated):
-    #   column top clear height ≥ column depth in that direction
+    #   a column must continue through the joint, i.e. exist above AND below,
+    #   with the column above's clear height ≥ column depth in that direction.
+    #   At a roof joint there is no column above → not continuous (ACI 318-19
+    #   Table 18.8.4.3 "other" case), but the joint is still checked.
     if inp.column_continuous_override is not None:
         res.column_continuous = inp.column_continuous_override
     else:
-        res.column_continuous = (inp.h_col_top >= inp.h_col)
+        res.column_continuous = bool(inp.column_above_exists) and (
+            inp.h_col_top >= inp.h_col
+        )
 
     # Beam continuity:
     #   each beam's clear span beyond the joint face > depth of the opposite beam
@@ -300,7 +324,7 @@ def joint_shear_check(
         res.confined = get_joint_confinement(
             transverse_beam_widths_face1=inp.transverse_beam_widths_face1,
             transverse_beam_widths_face2=inp.transverse_beam_widths_face2,
-            b_col_perp=inp.b_col_perp,
+            column_width=inp.confinement_column_width,
         )
 
     # ------------------------------------------------------------------ Step 3: V_n
@@ -349,7 +373,7 @@ def joint_shear_check(
         axis_minus_fy=fy_beam_plus,
     )
 
-    # Column shear V_col (N)
+    # Column shear V_col (N)  —  V_col = (Mn1 + Mn2) / L,  L = L1 + L2
     res.v_col = get_vu_column_due_to_beams_mn_or_mpr(
         axis_plus_mn_top=res.mn_plus_top,
         axis_plus_mn_bot=res.mn_plus_bot,
@@ -357,6 +381,7 @@ def joint_shear_check(
         axis_minus_mn_bot=res.mn_minus_bot,
         h_column_bot=inp.h_col_bottom,
         h_column_top=inp.h_col_top,
+        moment_mode=inp.v_col_moment_mode,
     )
 
     # Design joint shear
@@ -459,12 +484,36 @@ def get_vu_column_due_to_beams_mn_or_mpr(
         axis_minus_mn_bot: float,
         h_column_bot: float,
         h_column_top: float,
+        moment_mode: str='sum',
     ):
+    '''
+    Column shear from the beam moments framing into the joint.
+
+        V_col = (Mn1 + Mn2) / (L1 + L2)
+
+    where Mn1 = Mn_plus_top + Mn_minus_bot and Mn2 = Mn_plus_bot +
+    Mn_minus_top, and L1/L2 are the lengths of the columns above/below the
+    joint (Mohaseb2000 "مجموع طول ستون در طبقه بالا و پایینی", ACI 352R
+    Fig. 15).  There is no factor of two: with L1 = L2 = L the expression
+    reduces to (Mn1 + Mn2)/(2L), not (Mn1 + Mn2)/L — and at a roof joint
+    (L1 = 0) it degenerates to the moment divided by the single column below.
+
+    moment_mode="max" takes only the governing direction; "sum" (the
+    reference software's behaviour) adds both and is therefore less
+    conservative for V_u.
+    '''
     mn1 = axis_plus_mn_top + axis_minus_mn_bot
     mn2 = axis_plus_mn_bot + axis_minus_mn_top
-    hc = (h_column_bot + h_column_top) / 2
-    vu_column = max(mn1, mn2) / hc
-    return vu_column
+    total_height = h_column_bot + h_column_top
+    if total_height <= 0:
+        return 0.0
+    if moment_mode == "max":
+        numerator = max(mn1, mn2)
+    elif moment_mode == "sum":
+        numerator = mn1 + mn2
+    else:
+        raise ValueError(f"moment_mode must be 'sum' or 'max', got {moment_mode!r}")
+    return numerator / total_height
 
 def get_max_allowed_rebar_distance_due_to_crack_control(
         transver_rebar_size: int,

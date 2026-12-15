@@ -263,7 +263,7 @@ def test_joint_shear_control_uses_maximum_major_or_minor_ratio():
         create_joint_shear_bcc_file=lambda **kwargs: calls.append(kwargs) or frame,
     )
 
-    result = make_joint_shear_control()(_context(etabs))
+    result = make_joint_shear_control(source="etabs")(_context(etabs))
 
     assert calls == [{
         "structure_type": "Sway Intermediate",
@@ -273,6 +273,7 @@ def test_joint_shear_control_uses_maximum_major_or_minor_ratio():
     assert result.value == pytest.approx(1.05)
     assert result.limit == pytest.approx(1.0)
     assert result.details == {
+        "source": "etabs",
         "story": "S1",
         "joint": "10",
         "label": "J1",
@@ -289,7 +290,7 @@ def test_joint_shear_control_uses_sway_special_when_no_direction_is_intermediate
         create_joint_shear_bcc_file=lambda **kwargs: calls.append(kwargs) or pd.DataFrame(),
     )
 
-    make_joint_shear_control()(_context(etabs))
+    make_joint_shear_control(source="etabs")(_context(etabs))
 
     assert calls[0]["structure_type"] == "Sway Special"
 
@@ -313,8 +314,9 @@ def test_bcc_table_supports_a_separate_strong_column_weak_beam_control():
     )
     context = _context(etabs)
 
-    joint_shear = make_joint_shear_control()(context)
+    joint_shear = make_joint_shear_control(source="etabs")(context)
     strong_column = make_joint_shear_control(
+        source="etabs",
         ratio_columns=("BCMajRatio", "BCMinRatio"),
     )(context)
 
@@ -335,7 +337,7 @@ def test_joint_shear_control_reports_missing_configured_columns():
         create_joint_shear_bcc_file=lambda **kwargs: frame,
     )
 
-    result = make_joint_shear_control(ratio_columns=("BCMajRatio",))(_context(etabs))
+    result = make_joint_shear_control(source="etabs", ratio_columns=("BCMajRatio",))(_context(etabs))
 
     assert result.passed is False
     assert result.details["status"] == "missing_joint_shear_results"
@@ -356,10 +358,120 @@ def test_missing_drift_and_joint_shear_results_are_hard_violations():
         result_provider=lambda model, settings: pd.DataFrame(),
         torsion_result_provider=lambda model, settings: pd.DataFrame({"Ratio": [1.0]}),
     )(_context(etabs))
-    joint = make_joint_shear_control()(_context(etabs))
+    joint = make_joint_shear_control(source="etabs")(_context(etabs))
 
     assert drift.passed is False
     assert joint.passed is False
+
+
+class _StubJointShearChecker:
+    """Stands in for etabs_api.joint_shear.JointShearChecker."""
+
+    def __init__(self, frame):
+        self.frame = frame
+        self.ductility = "intermediate"
+        self.calls = []
+
+    def run(self, stories=None, columns=None):
+        self.calls.append({"stories": stories, "columns": columns})
+        return self.frame
+
+
+def _api_joint_frame():
+    return pd.DataFrame({
+        "Story": ["S1", "S1", "S2"],
+        "Column": ["C1", "C1", "C2"],
+        "UniqueName": ["11", "11", "22"],
+        "Direction": ["Major", "Minor", "Major"],
+        "Ratio": [0.90, 1.12, 0.80],
+        "Status": ["OK", "NG", "OK"],
+    })
+
+
+@pytest.mark.unit
+def test_joint_shear_control_defaults_to_the_api_checker():
+    checker = _StubJointShearChecker(_api_joint_frame())
+    bcc_calls = []
+    etabs = SimpleNamespace(
+        get_settings_from_model=lambda: {"x_system": [2, 1]},
+        get_x_and_y_system_ductility=lambda d: ["M", "H"],
+        joint_shear=checker,
+        create_joint_shear_bcc_file=lambda **kwargs: bcc_calls.append(kwargs),
+    )
+
+    result = make_joint_shear_control()(_context(etabs))
+
+    assert bcc_calls == []                                   # no ETABS table run
+    assert checker.calls == [{"stories": None, "columns": None}]
+    assert checker.ductility == "intermediate"               # 'M' governs
+    assert result.value == pytest.approx(1.12)
+    assert result.limit == pytest.approx(1.0)
+    assert result.details == {
+        "source": "api",
+        "story": "S1",
+        "joint": "11",
+        "label": "C1",
+        "ratio_type": "Ratio",
+        "direction": "Minor",
+    }
+
+
+@pytest.mark.unit
+def test_joint_shear_control_passes_filters_and_ductility_to_the_checker():
+    checker = _StubJointShearChecker(_api_joint_frame())
+    etabs = SimpleNamespace(
+        get_settings_from_model=lambda: {},
+        get_x_and_y_system_ductility=lambda d: ["H", "H"],
+        joint_shear=checker,
+    )
+
+    make_joint_shear_control(
+        stories=["S1"], columns=["C1"], ductility="high"
+    )(_context(etabs))
+
+    assert checker.ductility == "high"
+    assert checker.calls == [{"stories": ("S1",), "columns": ("C1",)}]
+
+
+@pytest.mark.unit
+def test_joint_shear_control_reuses_the_cached_api_result():
+    checker = _StubJointShearChecker(_api_joint_frame())
+    etabs = SimpleNamespace(
+        get_settings_from_model=lambda: {},
+        get_x_and_y_system_ductility=lambda d: ["H", "H"],
+        joint_shear=checker,
+    )
+    context = _context(etabs)
+    control = make_joint_shear_control()
+
+    control(context)
+    control(context)
+
+    assert len(checker.calls) == 1
+
+
+@pytest.mark.unit
+def test_joint_shear_control_reports_missing_api_results():
+    checker = _StubJointShearChecker(pd.DataFrame())
+    etabs = SimpleNamespace(
+        get_settings_from_model=lambda: {},
+        get_x_and_y_system_ductility=lambda d: ["H", "H"],
+        joint_shear=checker,
+    )
+
+    result = make_joint_shear_control()(_context(etabs))
+
+    assert result.passed is False
+    assert result.details == {
+        "status": "missing_joint_shear_results",
+        "source": "api",
+    }
+
+
+@pytest.mark.unit
+def test_joint_shear_control_rejects_unknown_source():
+    with pytest.raises(ValueError, match="source"):
+        make_joint_shear_control(source="ides")
 
 
 @pytest.mark.unit

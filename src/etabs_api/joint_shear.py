@@ -7,11 +7,14 @@ This module reads all required data from a live ETABS model and produces a
 Pandas DataFrame of joint-shear capacity ratios for every beam-column joint,
 in both the major (axis-2) and minor (axis-3) directions.
 
+Roof joints (no column continuing above the joint) are checked as well: the
+column is then reported as not continuous and only the column below resists
+the beam moments when the column shear is subtracted.
+
 Units
 -----
-All internal calculations use N and mm.
-ETABS is temporarily switched to (N, mm) when reading geometric data and
-(N, mm) when reading design results.
+All internal calculations use N and mm.  The model is switched to (N, mm) for
+the check and restored to its previous units afterwards.
 
 Typical usage
 -------------
@@ -19,6 +22,8 @@ Typical usage
 >>> checker = JointShearChecker(etabs, ductility="intermediate")
 >>> df = checker.run()
 >>> print(df.to_string())
+>>> checker.skipped_dataframe()      # joints that could not be checked
+>>> checker.export()                 # <EDB folder>/<model>_table_results/joint_shear_results.json
 >>> df.to_excel("joint_shear_results.xlsx", index=False)
 """
 
@@ -27,9 +32,9 @@ from __future__ import annotations
 import json
 import logging
 import math
-import warnings
 from dataclasses import dataclass
-from typing import Dict, List, Optional, Tuple
+from pathlib import Path
+from typing import Dict, List, Optional, Tuple, Union
 
 import pandas as pd
 
@@ -58,7 +63,8 @@ logger = logging.getLogger(__name__)
 # Named constants
 # ---------------------------------------------------------------------------
 COVER_DEFAULT_MM: float = 40.0       # clear cover (mm) if not read from section
-BEAM_D_FACTOR: float = 0.9           # effective depth d ≈ 0.9 × total depth
+BAR_DIAMETER_DEFAULT_MM: float = 20.0  # assumed longitudinal bar diameter for d
+BEAM_D_FACTOR: float = 0.9           # fallback d ≈ 0.9 × total depth (no cover given)
 CONFINEMENT_RATIO: float = 0.75      # ACI 318-19 §18.8.4.1
 ANGLE_TOL_DEG: float = 20.0          # tolerance for classifying beam as axis-2 or axis-3
 
@@ -77,10 +83,23 @@ class _SectionDims:
     name: str
     b: float   # width  (t2 in ETABS) — perpendicular to strong axis
     h: float   # depth  (t3 in ETABS) — along strong axis
+    cover: float = COVER_DEFAULT_MM  # clear cover (mm) to the longitudinal steel
+    bar_diameter: float = BAR_DIAMETER_DEFAULT_MM  # outer longitudinal bar diameter
+    d_mode: str = "factor"  # "factor" → 0.9·h (Mohaseb2000); "cover" → h − cover − db/2
 
     @property
     def d(self) -> float:
-        """Approximate effective depth (mm)."""
+        """
+        Effective depth (mm) to the tension steel.
+
+        ``"factor"`` reproduces Mohaseb2000 / conventional practice,
+        ``d = 0.9·h``; ``"cover"`` computes it from the clear cover, and falls
+        back to ``0.9·h`` when the cover leaves no usable depth.
+        """
+        if self.d_mode == "cover":
+            d = self.h - self.cover - self.bar_diameter / 2.0
+            if d > 0:
+                return d
         return BEAM_D_FACTOR * self.h
 
 
@@ -115,7 +134,25 @@ class JointShearChecker:
         ``(col_continuous, beam_continuous, confined)`` → α.
         Falls back to :data:`DEFAULT_ALPHA_TABLE` when ``None``.
     cover_mm : float
-        Default concrete clear cover (mm) used when reading is unavailable.
+        Concrete clear cover (mm) used for the effective depth d.  Read from the
+        section when available; this value is the fallback and is used for all
+        sections read from the rectangular-section table.
+    bar_diameter_mm : float
+        Assumed outer longitudinal bar diameter (mm) for d = h − cover − db/2.
+    d_mode : str
+        ``"factor"`` (default) → ``d = 0.9·h``, the convention of Mohaseb2000
+        and most hand calculations; ``"cover"`` → ``d = h − cover − db/2``.
+    length_mode : str
+        Column length used for continuity and for V_col: ``"full"`` (default)
+        = node-to-node, as in Mohaseb2000 (``L1 + L2`` = story heights) or
+        ``"clear"`` = minus half the beam depth at each end.
+    v_col_moment_mode : str
+        Numerator of V_col: ``"sum"`` or ``"max"``.  **Project decision**
+        (2026-12): ``"sum"``, matching Mohaseb2000
+        (``V_col = (Mn1 + Mn2)/L``) so the results can be verified against the
+        reference reports; note that adding both directions gives a larger
+        V_col than ``max()`` and therefore a smaller V_u.  Switch to ``"max"``
+        when the governing direction alone is wanted.
     """
 
     def __init__(
@@ -125,6 +162,10 @@ class JointShearChecker:
         lambda_: float = 1.0,
         alpha_table: Optional[dict] = None,
         cover_mm: float = COVER_DEFAULT_MM,
+        bar_diameter_mm: float = BAR_DIAMETER_DEFAULT_MM,
+        d_mode: str = "factor",
+        length_mode: str = "full",
+        v_col_moment_mode: str = "sum",
     ) -> None:
         self.etabs = etabs
         self.SapModel = etabs.SapModel
@@ -132,11 +173,25 @@ class JointShearChecker:
         self.lambda_ = lambda_
         self.alpha_table: dict = alpha_table or DEFAULT_ALPHA_TABLE
         self.cover_mm = cover_mm
+        self.bar_diameter_mm = bar_diameter_mm
+        if d_mode not in ("factor", "cover"):
+            raise ValueError("d_mode must be 'factor' or 'cover'")
+        if length_mode not in ("full", "clear"):
+            raise ValueError("length_mode must be 'full' or 'clear'")
+        if v_col_moment_mode not in ("sum", "max"):
+            raise ValueError("v_col_moment_mode must be 'sum' or 'max'")
+        self.d_mode = d_mode
+        self.length_mode = length_mode
+        self.v_col_moment_mode = v_col_moment_mode
 
         # Caches filled lazily
         self._section_dims_cache: Dict[str, _SectionDims] = {}
         self._fc_cache: Dict[str, float] = {}
         self._beam_fy_cache: Dict[str, float] = {}
+
+        # Diagnostics filled by run()
+        self.skipped: List[dict] = []
+        self.last_result: Optional[pd.DataFrame] = None
 
     # ------------------------------------------------------------------
     # Public API
@@ -165,13 +220,41 @@ class JointShearChecker:
                      Col_Cont, Beam_Cont, Confined, alpha, phi,
                      V_n_kN, phi_Vn_kN, T1_kN, T2_kN, V_col_kN,
                      V_u_kN, Ratio, Status.
+
+        Notes
+        -----
+        Joints that cannot be checked (e.g. a face with no beam, or several
+        beams on one face) are recorded in ``self.skipped`` with a reason,
+        so a caller can tell "not checked" from "passed".  Units are restored
+        to whatever the model was using before the call.
         """
         # ---- ensure design results exist --------------------------------
         self._ensure_designed()
 
+        self.skipped = []
+        previous_units = self._current_units()
+
         # ---- switch to N / mm for reading --------------------------------
         self.etabs.set_current_unit("N", "mm")
+        try:
+            df = self._run_checks(stories=stories, columns=columns)
+        finally:
+            # Never leave the model in N/mm after the check
+            self._restore_units(previous_units)
 
+        self.last_result = df
+        if self.skipped:
+            logger.info(
+                "Joint shear: %d joint/direction(s) were not checked (see .skipped).",
+                len(self.skipped),
+            )
+        return df
+
+    def _run_checks(
+        self,
+        stories: Optional[List[str]] = None,
+        columns: Optional[List[str]] = None,
+    ) -> pd.DataFrame:
         # ---- load geometry tables once -----------------------------------
         beam_conn_df   = self._read_beam_connectivity()
         col_conn_df    = self._read_column_connectivity()
@@ -210,29 +293,41 @@ class JointShearChecker:
             # Section dims for this column
             col_sec_name = self._get_section_name(col_name)
             if col_sec_name not in sec_dims_table:
-                logger.warning("Column %s: section %s dims not found, skipping.", col_name, col_sec_name)
+                self._skip(story, col_label, col_name, None,
+                           f"section {col_sec_name} not found in the rectangular table")
                 continue
             col_dims = sec_dims_table[col_sec_name]
 
-            # Column above (for continuity & column shear)
+            # Column above: present at intermediate stories, absent at roof
+            # joints.  A roof joint is still checked (it is a beam-column
+            # joint); the missing column is handled inside joint_shear_check
+            # (not a continuous column, and V_col comes from below only).
             col_above = self._find_column_above(joint_pt, col_conn_df)
-            if col_above is None:
-                logger.debug(
-                    "Column %s has no column above joint %s; skipping unsupported exterior joint.",
-                    col_name,
-                    joint_pt,
-                )
-                continue
-            col_below_dims = col_dims
-            col_above_dims = sec_dims_table.get(
-                self._get_section_name(col_above),
-                col_dims,
-            )
+            column_above_exists = col_above is not None
 
-            # Column clear heights
-            h_col_below = self._column_clear_height(col_row, pt_xyz, sec_dims_table, beam_conn_df, end="top")
-            h_col_above = self._column_clear_height_above(col_above, pt_xyz, sec_dims_table, beam_conn_df)
+            # Column lengths
+            #   "full"  → node-to-node (Mohaseb2000: L1 + L2)
+            #   "clear" → minus half the beam depth at each end
+            h_col_below = (
+                self._column_clear_height(
+                    col_row, pt_xyz, sec_dims_table, beam_conn_df, end="top"
+                )
+                if self.length_mode == "clear"
+                else self._column_node_length(col_row, pt_xyz)
+            )
+            if column_above_exists:
+                h_col_above = (
+                    self._column_clear_height_above(
+                        col_above, col_conn_df, pt_xyz, sec_dims_table, beam_conn_df
+                    )
+                    if self.length_mode == "clear"
+                    else self._column_node_length_above(col_above, col_conn_df, pt_xyz)
+                )
+            else:
+                h_col_above = 0.0
             if h_col_below is None or h_col_above is None:
+                self._skip(story, col_label, col_name, None,
+                           "invalid column clear height")
                 continue
 
             # Material
@@ -249,9 +344,9 @@ class JointShearChecker:
                     col_label=col_label,
                     axis=axis,
                     col_dims=col_dims,
-                    col_above_dims=col_above_dims,
                     h_col_below=h_col_below,
                     h_col_above=h_col_above,
+                    column_above_exists=column_above_exists,
                     beams_here=beams_here,
                     sec_dims_table=sec_dims_table,
                     beam_conn_df=beam_conn_df,
@@ -268,6 +363,57 @@ class JointShearChecker:
         return df
 
     # ------------------------------------------------------------------
+    # Diagnostics
+    # ------------------------------------------------------------------
+
+    def _skip(
+        self,
+        story,
+        column_label: str,
+        column_name: str,
+        direction: Optional[str],
+        reason: str,
+    ) -> None:
+        """Record a joint/direction that could not be checked."""
+        self.skipped.append({
+            "Story": story,
+            "Column": column_label,
+            "UniqueName": column_name,
+            "Direction": direction,
+            "Reason": reason,
+        })
+
+    def skipped_dataframe(self) -> pd.DataFrame:
+        """Return the joints recorded as not checked by the last ``run()``."""
+        return pd.DataFrame(
+            self.skipped,
+            columns=["Story", "Column", "UniqueName", "Direction", "Reason"],
+        )
+
+    # ------------------------------------------------------------------
+    # Units
+    # ------------------------------------------------------------------
+
+    def _current_units(self) -> Optional[Tuple[str, str]]:
+        """Return the model's present (force, length) units, if readable."""
+        try:
+            units = self.etabs.get_current_unit()
+            force, length = units[0], units[1]
+            if isinstance(force, str) and isinstance(length, str):
+                return force, length
+        except Exception as exc:  # pragma: no cover - depends on the COM build
+            logger.debug("Could not read the model's present units: %s", exc)
+        return None
+
+    def _restore_units(self, units: Optional[Tuple[str, str]]) -> None:
+        if units is None:
+            return
+        try:
+            self.etabs.set_current_unit(*units)
+        except Exception as exc:  # pragma: no cover - depends on the COM build
+            logger.warning("Could not restore model units to %s: %s", units, exc)
+
+    # ------------------------------------------------------------------
     # Joint check for one axis
     # ------------------------------------------------------------------
 
@@ -278,9 +424,9 @@ class JointShearChecker:
         col_label: str,
         axis: int,
         col_dims: _SectionDims,
-        col_above_dims: _SectionDims,
         h_col_below: float,
         h_col_above: float,
+        column_above_exists: bool,
         beams_here: List[str],
         sec_dims_table: Dict[str, _SectionDims],
         beam_conn_df: pd.DataFrame,
@@ -294,17 +440,21 @@ class JointShearChecker:
 
         axis=2 → checks beams aligned with the local-2 (Y) direction.
         axis=3 → checks beams aligned with the local-3 (X) direction.
+        ``column_above_exists=False`` marks a roof joint: the joint is still
+        checked, with the column continuous through it treated as absent.
         """
-        # h_col = column depth in loading direction
-        # b_col = column width perpendicular to loading direction
+        direction = "Major" if axis == 2 else "Minor"
+        # h_col = column depth in the loading direction (joint depth h)
+        # b_col = column width perpendicular to the loading direction
+        # Confinement is checked against the column dimension *along the loading
+        # direction*: the transverse beams brace the faces normal to the
+        # perpendicular axis, and each such face is h_col wide.
         if axis == 2:
             h_col = col_dims.b       # t2: depth along local-2
             b_col = col_dims.h       # t3: width perpendicular to local-2
-            b_col_perp = col_dims.h
         else:  # axis == 3
             h_col = col_dims.h       # t3: depth along local-3
             b_col = col_dims.b       # t2: width perpendicular to local-3
-            b_col_perp = col_dims.b
 
         local2_angle_deg = self._get_column_local2_angle(col_name)
 
@@ -323,23 +473,61 @@ class JointShearChecker:
             local2_angle_deg,
         )
 
-        # Need at least one beam on each side to perform the check
-        if not beams_plus or not beams_minus:
-            logger.debug(
-                "Column %s axis-%d: not enough beams (plus=%d, minus=%d), skipping.",
-                col_name, axis, len(beams_plus), len(beams_minus)
-            )
-            return None
+        # Transverse beams (perpendicular direction) — used for confinement,
+        # which is independent of the beams carrying the shear and can be
+        # evaluated even when the demand cannot.
+        trans_face1 = [
+            sec_dims_table[self._get_section_name(b)].b
+            for b in beams_transverse_plus
+            if self._get_section_name(b) in sec_dims_table
+        ]
+        trans_face2 = [
+            sec_dims_table[self._get_section_name(b)].b
+            for b in beams_transverse_minus
+            if self._get_section_name(b) in sec_dims_table
+        ]
+        confined = get_joint_confinement(
+            transverse_beam_widths_face1=trans_face1,
+            transverse_beam_widths_face2=trans_face2,
+            column_width=h_col,
+        )
+
+        # Need exactly one beam on each side to compute the demand
         if len(beams_plus) != 1 or len(beams_minus) != 1:
-            logger.warning(
-                "Column %s axis-%d has multiple beams on one face (plus=%d, minus=%d); "
-                "skipping unsupported joint topology.",
-                col_name,
-                axis,
-                len(beams_plus),
-                len(beams_minus),
+            if not beams_plus and not beams_minus:
+                reason = "no beam in this direction"
+            elif not beams_plus or not beams_minus:
+                reason = (
+                    f"beam on one face only (plus={len(beams_plus)}, "
+                    f"minus={len(beams_minus)})"
+                )
+            else:
+                reason = (
+                    f"multiple beams on one face (plus={len(beams_plus)}, "
+                    f"minus={len(beams_minus)})"
+                )
+            logger.debug("Column %s axis-%d: %s; demand not computed.", col_name, axis, reason)
+            self._skip(story, col_label, col_name, direction, reason)
+            return self._unchecked_row(
+                story=story,
+                col_label=col_label,
+                col_name=col_name,
+                direction=direction,
+                col_dims=col_dims,
+                h_col=h_col,
+                h_col_above=h_col_above,
+                column_above_exists=column_above_exists,
+                confined=confined,
+                # a side without a beam cannot be continuous
+                beam_continuous=False,
+                reason=reason,
+                local2_angle_deg=local2_angle_deg,
+                geom_beams=self._geometry_beams(
+                    beams_plus, beams_minus, beams_transverse_plus,
+                    beams_transverse_minus, beam_conn_df, pt_xyz, joint_pt,
+                    sec_dims_table,
+                ),
             )
-            return None
 
         beam_plus_name = beams_plus[0]
         beam_minus_name = beams_minus[0]
@@ -347,16 +535,24 @@ class JointShearChecker:
         bp_sec   = sec_dims_table.get(self._get_section_name(beam_plus_name))
         bm_sec   = sec_dims_table.get(self._get_section_name(beam_minus_name))
         if bp_sec is None or bm_sec is None:
+            missing = beam_plus_name if bp_sec is None else beam_minus_name
+            self._skip(story, col_label, col_name, direction,
+                       f"beam {missing} uses a section missing from the rectangular table")
             return None
         fy_beam_plus = self._get_beam_fy(beam_plus_name)
         fy_beam_minus = self._get_beam_fy(beam_minus_name)
         if fy_beam_plus is None or fy_beam_minus is None:
+            self._skip(story, col_label, col_name, direction,
+                       "beam rebar material fy could not be read")
             return None
 
         # Rebar at ends
         bp_rebar = self._get_beam_end_rebars(beam_plus_name)
         bm_rebar = self._get_beam_end_rebars(beam_minus_name)
         if bp_rebar is None or bm_rebar is None:
+            missing = beam_plus_name if bp_rebar is None else beam_minus_name
+            self._skip(story, col_label, col_name, direction,
+                       f"beam {missing} has no concrete design rebar results")
             return None
 
         # Determine which end of each beam is at the joint
@@ -399,19 +595,10 @@ class JointShearChecker:
             sec_dims_table,
         )
         if l_plus is None or l_minus is None:
+            missing = beam_plus_name if l_plus is None else beam_minus_name
+            self._skip(story, col_label, col_name, direction,
+                       f"beam {missing} has no positive clear span")
             return None
-
-        # Transverse beams (perpendicular direction)
-        trans_face1 = [
-            sec_dims_table[self._get_section_name(b)].b
-            for b in beams_transverse_plus
-            if self._get_section_name(b) in sec_dims_table
-        ]
-        trans_face2 = [
-            sec_dims_table[self._get_section_name(b)].b
-            for b in beams_transverse_minus
-            if self._get_section_name(b) in sec_dims_table
-        ]
 
         # Build input dataclass
         inp = JointShearInputs(
@@ -422,9 +609,11 @@ class JointShearChecker:
             lambda_=self.lambda_,
             b_col=b_col,
             h_col=h_col,
-            b_col_perp=b_col_perp,
+            confinement_column_width=h_col,
             h_col_top=h_col_above,
             h_col_bottom=h_col_below,
+            column_above_exists=column_above_exists,
+            v_col_moment_mode=self.v_col_moment_mode,
             b_beam_plus=bp_sec.b,
             h_beam_plus=bp_sec.h,
             d_beam_plus_top=bp_sec.d,
@@ -445,11 +634,64 @@ class JointShearChecker:
         )
 
         result: JointShearResult = joint_shear_check(inp)
-        direction = "Major" if axis == 2 else "Minor"
 
         # ── geometry for plan-view drawing ───────────────────────────
-        # Column local-2 angle: angle of local-2 axis measured from global +X
-        # (ETABS returns it as degrees; 0° means local-2 points along +X)
+        geom_beams = self._geometry_beams(
+            beams_plus, beams_minus, beams_transverse_plus, beams_transverse_minus,
+            beam_conn_df, pt_xyz, joint_pt, sec_dims_table,
+        )
+
+        geometry = json.dumps({
+            "col_b": col_dims.b,
+            "col_h": col_dims.h,
+            "col_local2_angle_deg": round(local2_angle_deg, 3),
+            "direction": direction,
+            "beams": geom_beams,
+        })
+
+        return {
+            "Story": story,
+            "Column": col_label,
+            "UniqueName": col_name,
+            "Direction": direction,
+            "b_e_mm": round(result.b_e, 1),
+            "A_j_cm2": round(result.a_j / 100, 1),
+            "Col_Above": result.column_above_exists,
+            "Checked": True,
+            "Col_Cont": result.column_continuous,
+            "Beam_Cont": result.beam_continuous,
+            "Confined": result.confined,
+            "alpha": result.alpha,
+            "phi": result.phi,
+            "V_n_kN": round(result.v_n_kn, 2),
+            "phi_Vn_kN": round(result.phi_v_n_kn, 2),
+            "T1_kN": round(result.t1_kn, 2),
+            "T2_kN": round(result.t2_kn, 2),
+            "V_col_kN": round(result.v_col_kn, 2),
+            "V_u_kN": round(result.v_u_kn, 2),
+            "Ratio": round(result.ratio, 3),
+            "Status": "OK" if result.passed else "NG",
+            "Reason": None,
+            "__detail__": result.summary(),
+            "__geometry__": geometry,
+        }
+
+    # ------------------------------------------------------------------
+    # Direction that cannot be checked (flags only)
+    # ------------------------------------------------------------------
+
+    def _geometry_beams(
+        self,
+        beams_plus: List[str],
+        beams_minus: List[str],
+        beams_transverse_plus: List[str],
+        beams_transverse_minus: List[str],
+        beam_conn_df: pd.DataFrame,
+        pt_xyz: dict,
+        joint_pt: str,
+        sec_dims_table: Dict[str, _SectionDims],
+    ) -> List[dict]:
+        """Plan-view geometry of every beam framing into the joint."""
         geom_beams: List[dict] = []
         for side, beam_list in [
             ("plus", beams_plus),
@@ -468,7 +710,32 @@ class JointShearChecker:
                     "height": dims.h if dims else 500.0,
                     "side": side,
                 })
+        return geom_beams
 
+    def _unchecked_row(
+        self,
+        *,
+        story,
+        col_label: str,
+        col_name: str,
+        direction: str,
+        col_dims: _SectionDims,
+        h_col: float,
+        h_col_above: float,
+        column_above_exists: bool,
+        confined: bool,
+        beam_continuous: bool,
+        reason: str,
+        local2_angle_deg: float,
+        geom_beams: List[dict],
+    ) -> dict:
+        """
+        Row for a joint/direction whose demand cannot be computed.
+
+        The continuity and confinement flags are still reported (the reference
+        data lists them for every joint), while ``Ratio`` is NaN and
+        ``Status`` is ``"N/A"`` so it can never be read as "passed".
+        """
         geometry = json.dumps({
             "col_b": col_dims.b,
             "col_h": col_dims.h,
@@ -476,27 +743,30 @@ class JointShearChecker:
             "direction": direction,
             "beams": geom_beams,
         })
-
         return {
             "Story": story,
             "Column": col_label,
+            "UniqueName": col_name,
             "Direction": direction,
-            "b_e_mm": round(result.b_e, 1),
-            "A_j_cm2": round(result.a_j / 100, 1),
-            "Col_Cont": result.column_continuous,
-            "Beam_Cont": result.beam_continuous,
-            "Confined": result.confined,
-            "alpha": result.alpha,
-            "phi": result.phi,
-            "V_n_kN": round(result.v_n_kn, 2),
-            "phi_Vn_kN": round(result.phi_v_n_kn, 2),
-            "T1_kN": round(result.t1_kn, 2),
-            "T2_kN": round(result.t2_kn, 2),
-            "V_col_kN": round(result.v_col_kn, 2),
-            "V_u_kN": round(result.v_u_kn, 2),
-            "Ratio": round(result.ratio, 3),
-            "Status": "OK" if result.passed else "NG",
-            "__detail__": result.summary(),
+            "Col_Above": column_above_exists,
+            "Checked": False,
+            "b_e_mm": float("nan"),
+            "A_j_cm2": float("nan"),
+            "Col_Cont": bool(column_above_exists) and (h_col_above >= h_col),
+            "Beam_Cont": beam_continuous,
+            "Confined": confined,
+            "alpha": float("nan"),
+            "phi": float("nan"),
+            "V_n_kN": float("nan"),
+            "phi_Vn_kN": float("nan"),
+            "T1_kN": float("nan"),
+            "T2_kN": float("nan"),
+            "V_col_kN": float("nan"),
+            "V_u_kN": float("nan"),
+            "Ratio": float("nan"),
+            "Status": "N/A",
+            "Reason": reason,
+            "__detail__": f"Not checked: {reason}",
             "__geometry__": geometry,
         }
 
@@ -538,6 +808,10 @@ class JointShearChecker:
         """
         Read concrete rectangular section dims (t3=depth, t2=width) in mm.
         Returns dict: section_name → _SectionDims.
+
+        Sections are stamped with the checker's cover and bar diameter so the
+        effective depth ``d`` is derived from the cover instead of a fixed
+        fraction of the depth.
         """
         # Switch to mm before reading
         self.etabs.set_current_unit("N", "mm")
@@ -558,6 +832,9 @@ class JointShearChecker:
                     name=name,
                     b=float(row["t2"]),
                     h=float(row["t3"]),
+                    cover=self.cover_mm,
+                    bar_diameter=self.bar_diameter_mm,
+                    d_mode=self.d_mode,
                 )
             except (ValueError, TypeError) as exc:
                 logger.warning("Section %s: could not parse dims: %s", name, exc)
@@ -669,24 +946,42 @@ class JointShearChecker:
     def _column_clear_height_above(
         self,
         col_above: Optional[str],
+        col_conn_df: pd.DataFrame,
         pt_xyz: dict,
         sec_dims_table: Dict[str, _SectionDims],
         beam_conn_df: pd.DataFrame,
     ) -> Optional[float]:
-        """Clear height of the column above the joint."""
+        """Clear height of the column above the joint (uses the cached table)."""
         if col_above is None:
             return None
-        col_conn_df = self.etabs.database.read(
-            "Column Object Connectivity",
-            to_dataframe=True,
-            cols=["UniqueName", "UniquePtI", "UniquePtJ"],
-        )
         mask = col_conn_df["UniqueName"] == col_above
         if not mask.any():
             logger.warning("Column %s connectivity was not found; skipping joint check.", col_above)
             return None
         col_row = col_conn_df.loc[mask].iloc[0]
         return self._column_clear_height(col_row, pt_xyz, sec_dims_table, beam_conn_df)
+
+    @staticmethod
+    def _column_node_length(col_row: pd.Series, pt_xyz: dict) -> float:
+        """Node-to-node length of a column (mm) — Mohaseb2000's column length."""
+        zi = pt_xyz[col_row["UniquePtI"]][2]
+        zj = pt_xyz[col_row["UniquePtJ"]][2]
+        return abs(zj - zi)
+
+    def _column_node_length_above(
+        self,
+        col_above: Optional[str],
+        col_conn_df: pd.DataFrame,
+        pt_xyz: dict,
+    ) -> Optional[float]:
+        """Node-to-node length of the column above the joint."""
+        if col_above is None:
+            return None
+        mask = col_conn_df["UniqueName"] == col_above
+        if not mask.any():
+            logger.warning("Column %s connectivity was not found; skipping joint check.", col_above)
+            return None
+        return self._column_node_length(col_conn_df.loc[mask].iloc[0], pt_xyz)
 
     def _max_beam_half_depth(
         self,
@@ -901,13 +1196,13 @@ class JointShearChecker:
             return pd.DataFrame()
         df = pd.DataFrame(rows)
         col_order = [
-            "Story", "Column", "Direction",
+            "Story", "Column", "UniqueName", "Direction", "Col_Above", "Checked",
             "b_e_mm", "A_j_cm2",
             "Col_Cont", "Beam_Cont", "Confined",
             "alpha", "phi",
             "V_n_kN", "phi_Vn_kN",
             "T1_kN", "T2_kN", "V_col_kN", "V_u_kN",
-            "Ratio", "Ratio (ETABS)", "Status",
+            "Ratio", "Ratio_JS (ETABS)", "Ratio_BC (ETABS)", "Status", "Reason",
             "__detail__", "__geometry__",
         ]
         return df[[c for c in col_order if c in df.columns]]
@@ -1032,13 +1327,80 @@ class JointShearChecker:
 
         # Re-apply column order
         col_order = [
-            "Story", "Column", "Direction",
+            "Story", "Column", "UniqueName", "Direction", "Col_Above", "Checked",
             "b_e_mm", "A_j_cm2",
             "Col_Cont", "Beam_Cont", "Confined",
             "alpha", "phi",
             "V_n_kN", "phi_Vn_kN",
             "T1_kN", "T2_kN", "V_col_kN", "V_u_kN",
-            "Ratio", "Ratio_JS (ETABS)", "Ratio_BC (ETABS)", "Status",
+            "Ratio", "Ratio_JS (ETABS)", "Ratio_BC (ETABS)", "Status", "Reason",
             "__detail__", "__geometry__",
         ]
         return df[[c for c in col_order if c in df.columns]]
+
+    # ------------------------------------------------------------------
+    # Export
+    # ------------------------------------------------------------------
+
+    def export(
+        self,
+        path: Optional[Union[str, Path]] = None,
+        *,
+        fmt: Optional[str] = None,
+        include_details: bool = False,
+    ) -> Path:
+        """
+        Write the last result table to a file.
+
+        Parameters
+        ----------
+        path : str or Path, optional
+            Target file.  Defaults to
+            ``<EDB folder>/<model>_table_results/joint_shear_results.json``,
+            the location the docx report already looks for (it scans that
+            folder for a file whose name contains "joint" and "shear").
+        fmt : str, optional
+            ``"json"`` (default) or ``"xlsx"``; inferred from the suffix.
+        include_details : bool
+            Also write ``__detail__`` (text summary) and ``__geometry__``
+            (plan-view JSON) columns.
+
+        Returns
+        -------
+        Path
+            The file written.
+        """
+        df = self.last_result
+        if df is None:
+            raise RuntimeError("Call run() before export().")
+
+        columns = [
+            c for c in df.columns
+            if include_details or not c.startswith("__")
+        ]
+        table = df.loc[:, columns]
+
+        path = Path(path) if path is not None else self._default_export_path()
+        fmt = (fmt or path.suffix.lstrip(".") or "json").lower()
+        path.parent.mkdir(parents=True, exist_ok=True)
+
+        if fmt == "json":
+            payload = table.astype(object).where(pd.notna(table), None)
+            path.write_text(
+                json.dumps(payload.to_dict(orient="list"), ensure_ascii=False, indent=2),
+                encoding="utf-8",
+            )
+        elif fmt in ("xlsx", "excel"):
+            table.to_excel(path, index=False)
+            # to_excel appends nothing; keep the caller's suffix
+            if path.suffix.lower() not in (".xlsx", ".xls"):
+                path = path.with_suffix(".xlsx")
+        else:
+            raise ValueError(f"Unsupported export format: {fmt!r}")
+        return path
+
+    def _default_export_path(self) -> Path:
+        """Default report-friendly location of the exported table."""
+        model_path = Path(str(self.SapModel.GetModelFilename()))
+        folder = model_path.parent / f"{model_path.stem}_table_results"
+        return folder / "joint_shear_results.json"

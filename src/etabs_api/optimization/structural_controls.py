@@ -727,34 +727,92 @@ def _assess_static_torsion(
     return assessment
 
 
-def _joint_shear_structure_type(etabs: Any, settings: Mapping[str, Any]) -> str:
-    # ACI 318 joint-shear phi is 0.75 for Intermediate systems and 0.85 otherwise;
-    # 'M' in either direction governs with the stricter (Intermediate) phi.
+def _joint_shear_system_ductility(etabs: Any, settings: Mapping[str, Any]) -> str:
+    """Return the ductility level the joint check must use.
+
+    ACI 318-19 joint-shear phi is 0.75 for Intermediate frames and 0.85 for
+    Special frames; when either direction is Intermediate the stricter level
+    governs (the same rule the ETABS structure type used).
+    """
     ductilities = etabs.get_x_and_y_system_ductility(d=settings)
-    return "Sway Intermediate" if "M" in ductilities else "Sway Special"
+    return "intermediate" if "M" in ductilities else "high"
 
 
 def make_joint_shear_control(
     limit: float = 1.0,
     settings: Mapping[str, Any] | None = None,
     *,
-    ratio_columns: Sequence[str] = ("JSMajRatio", "JSMinRatio"),
+    source: str = "api",
+    ratio_columns: Sequence[str] | None = None,
+    ductility: str | None = None,
+    stories: Sequence[str] | None = None,
+    columns: Sequence[str] | None = None,
 ):
-    """Create a control for the maximum ratio across the given BCC-table columns.
+    """Create a control on the maximum beam-column joint-shear ratio.
 
-    The generated table also holds the beam-column capacity columns, so a
-    separate strong-column/weak-beam control is created by passing its own
-    ``ratio_columns`` and ``limit``.
+    ``source="api"`` (default) computes the ratios in-process with
+    :class:`~etabs_api.joint_shear.JointShearChecker` (ACI 318-19 §18.8 from
+    the model data).  It is much cheaper than the ETABS path, which saves a
+    copy of the model, runs a design and reads the BCC table back.
+
+    ``source="etabs"`` keeps the ETABS built-in behaviour: maximum ratio across
+    the ``Concrete Joint Design Summary`` columns, which also holds the
+    beam-column capacity columns — a separate strong-column/weak-beam control
+    is created by passing its own ``ratio_columns`` and ``limit``.
+
+    ductility : str, optional
+        ``"intermediate"`` or ``"high"``; read from the model settings when
+        ``None``.  Only the ``"api"`` source uses it.
+    stories, columns : sequence of str, optional
+        Restrict the ``"api"`` check to these stories / column unique names.
     """
     if not math.isfinite(limit) or limit <= 0:
         raise ValueError("Joint-shear limit must be positive")
-    columns = tuple(dict.fromkeys(str(column) for column in ratio_columns))
-    if not columns:
+    source = str(source).lower()
+    if source not in ("api", "etabs"):
+        raise ValueError("source must be 'api' or 'etabs'")
+    if ductility is not None:
+        ductility = str(ductility).lower()
+        if ductility not in ("intermediate", "high"):
+            raise ValueError("ductility must be 'intermediate' or 'high'")
+    story_filter = tuple(stories) if stories else None
+    column_filter = tuple(columns) if columns else None
+
+    default_columns = ("Ratio",) if source == "api" else ("JSMajRatio", "JSMinRatio")
+    ratio_names = tuple(
+        dict.fromkeys(
+            str(column)
+            for column in (default_columns if ratio_columns is None else ratio_columns)
+        )
+    )
+    if not ratio_names:
         raise ValueError("ratio_columns must contain at least one column name")
 
-    def joint_shear_control(context: EvaluationContext) -> ControlResult:
+    def _run_checker(context: EvaluationContext) -> pd.DataFrame | None:
+        checker = getattr(context.etabs, "joint_shear", None)
+        if checker is None:
+            return None
         resolved_settings = _model_settings(context.etabs, settings)
-        structure_type = _joint_shear_structure_type(context.etabs, resolved_settings)
+        level = ductility or _joint_shear_system_ductility(
+            context.etabs, resolved_settings
+        )
+        key = ("joint_shear_results", level, story_filter, column_filter)
+        frame = context.cache.get(key)
+        if isinstance(frame, pd.DataFrame):
+            return frame
+        checker.ductility = level
+        frame = checker.run(stories=story_filter, columns=column_filter)
+        context.cache[key] = frame
+        return frame
+
+    def _run_etabs_table(context: EvaluationContext) -> pd.DataFrame | None:
+        resolved_settings = _model_settings(context.etabs, settings)
+        structure_type = (
+            "Sway Intermediate"
+            if _joint_shear_system_ductility(context.etabs, resolved_settings)
+            == "intermediate"
+            else "Sway Special"
+        )
         frame = context.cache.get("joint_shear_results")
         if (
             not isinstance(frame, pd.DataFrame)
@@ -768,29 +826,44 @@ def make_joint_shear_control(
             if isinstance(frame, pd.DataFrame):
                 context.cache["joint_shear_results"] = frame
                 context.cache["joint_shear_structure_type"] = structure_type
-        if frame is None or frame.empty or not set(columns).issubset(frame.columns):
+        return frame
+
+    def joint_shear_control(context: EvaluationContext) -> ControlResult:
+        frame = _run_checker(context) if source == "api" else None
+        if not isinstance(frame, pd.DataFrame) and source == "etabs":
+            frame = _run_etabs_table(context)
+        if frame is None or frame.empty or not set(ratio_names).issubset(frame.columns):
             return ControlResult(
                 value=float(limit) + 1.0,
                 limit=float(limit),
-                details={"status": "missing_joint_shear_results"},
+                details={"status": "missing_joint_shear_results", "source": source},
             )
-        ratios = frame.loc[:, list(columns)].apply(pd.to_numeric, errors="coerce")
+        ratios = frame.loc[:, list(ratio_names)].apply(pd.to_numeric, errors="coerce")
         if not ratios.notna().any().any():
             return ControlResult(
                 value=float(limit) + 1.0,
                 limit=float(limit),
-                details={"status": "invalid_joint_shear_results"},
+                details={"status": "invalid_joint_shear_results", "source": source},
             )
         values = ratios.to_numpy(dtype=float)
         row_position, column_position = divmod(int(np.nanargmax(values)), values.shape[1])
-        ratio_type = columns[column_position]
+        ratio_type = ratio_names[column_position]
         critical_index = ratios.index[row_position]
+        # The ETABS table labels joints with "Label", the API check with "Column"
+        label_column = next(
+            (name for name in ("Label", "Column") if name in frame), None
+        )
         details = {
+            "source": source,
             "story": frame.loc[critical_index, "Story"] if "Story" in frame else None,
             "joint": frame.loc[critical_index, "UniqueName"] if "UniqueName" in frame else None,
-            "label": frame.loc[critical_index, "Label"] if "Label" in frame else None,
+            "label": (
+                frame.loc[critical_index, label_column] if label_column else None
+            ),
             "ratio_type": ratio_type,
         }
+        if "Direction" in frame:
+            details["direction"] = frame.loc[critical_index, "Direction"]
         return ControlResult(
             value=float(values[row_position, column_position]),
             limit=float(limit),

@@ -175,9 +175,9 @@ def extract_report_data(
     _prog(40, "Reading column design results…")
     _extract_pmm(etabs, data)
 
-    # ── Joint shear (JSON only) ───────────────────────────────────────
+    # ── Joint shear (JSON first, then API) ───────────────────────────
     _prog(45, "Reading joint shear data…")
-    _extract_joint_shear(data)
+    _extract_joint_shear(etabs, data)
 
     # ── Frame geometry ────────────────────────────────────────────────
     _prog(50, "Reading frame geometry…")
@@ -459,8 +459,8 @@ def _extract_pmm(etabs, data: ReportData):
         log.warning("Could not read PMM data: %s", exc)
 
 
-def _extract_joint_shear(data: ReportData):
-    """Joint shear check — JSON only (no live API equivalent)."""
+def _extract_joint_shear(etabs, data: ReportData):
+    """Joint shear check — exported JSON first, then the in-process ACI check."""
     # Require BOTH keywords in the filename to avoid accidentally picking
     # up a dynamic_scale or other table that contains only one word.
     jf = _find_json_file_all(data, "joint", "shear")
@@ -469,6 +469,24 @@ def _extract_joint_shear(data: ReportData):
         if df is not None and not df.empty:
             data.joint_shear_data = df
             log.info("Loaded joint shear data from %s", jf.name)
+            return
+
+    # Fallback: compute it from the model (ACI 318-19 §18.8), same code path
+    # the optimization controls use.
+    checker = getattr(etabs, "joint_shear", None)
+    if checker is None:
+        return
+    try:
+        df = checker.run()
+    except Exception as exc:
+        log.warning("Could not compute joint shear data: %s", exc)
+        return
+    if df is None or df.empty:
+        return
+    data.joint_shear_data = df.drop(
+        columns=[c for c in ("__detail__", "__geometry__") if c in df.columns]
+    )
+    log.info("Computed joint shear data for %d joint direction(s)", len(data.joint_shear_data))
 
 
 def _extract_frame_data(etabs, data: ReportData):

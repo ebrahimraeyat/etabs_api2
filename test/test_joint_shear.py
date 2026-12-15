@@ -25,6 +25,8 @@ from frame_obj_funcs import (
     get_joint_confinement,
 )
 
+pytestmark = pytest.mark.unit
+
 
 # ============================================================================
 # Fixtures
@@ -195,14 +197,71 @@ def simple_cross_frame():
     return _make_etabs(beams, columns, points, beam_rebars, section_dims, fc=25.0, fy=400.0)
 
 
+@pytest.fixture()
+def roof_cross_frame():
+    """
+    Top-story joint: the column ends at the joint (no column above).
+
+    Points / members:
+        P0 (0,0,0) → P1 (0,0,3500)   column C1 (i-end P0, j-end P1 = roof joint)
+        BL_END (-5000,0,3500) and BR_END (5000,0,3500) — beams either side.
+    """
+    points = [
+        {"UniqueName": "P0",      "X": 0,     "Y": 0, "Z": 0},
+        {"UniqueName": "P1",      "X": 0,     "Y": 0, "Z": 3500},
+        {"UniqueName": "BL_END",  "X": -5000, "Y": 0, "Z": 3500},
+        {"UniqueName": "BR_END",  "X": 5000,  "Y": 0, "Z": 3500},
+        {"UniqueName": "BL_BASE", "X": -5000, "Y": 0, "Z": 0},
+        {"UniqueName": "BR_BASE", "X": 5000,  "Y": 0, "Z": 0},
+    ]
+    columns = [
+        {"UniqueName": "C1", "Story": "S1", "Label": "C1",
+         "UniquePtI": "P0", "UniquePtJ": "P1", "section": "COL500"},
+        {"UniqueName": "C_LEFT", "Story": "S1", "Label": "C_LEFT",
+         "UniquePtI": "BL_BASE", "UniquePtJ": "BL_END", "section": "COL500"},
+        {"UniqueName": "C_RIGHT", "Story": "S1", "Label": "C_RIGHT",
+         "UniquePtI": "BR_BASE", "UniquePtJ": "BR_END", "section": "COL500"},
+    ]
+    beams = [
+        {"UniqueName": "BL", "Story": "S1",
+         "UniquePtI": "BL_END", "UniquePtJ": "P1", "section": "BM400"},
+        {"UniqueName": "BR", "Story": "S1",
+         "UniquePtI": "P1", "UniquePtJ": "BR_END", "section": "BM400"},
+    ]
+    beam_rebars = {
+        "BL": ((1200.0, 1200.0), (600.0, 600.0)),
+        "BR": ((1200.0, 1200.0), (600.0, 600.0)),
+    }
+    section_dims = {
+        "COL500": (500.0, 500.0),
+        "BM400":  (300.0, 500.0),
+    }
+    return _make_etabs(beams, columns, points, beam_rebars, section_dims, fc=25.0, fy=400.0)
+
+
 # ============================================================================
 # Tests: _SectionDims
 # ============================================================================
 
 class TestSectionDims:
-    def test_effective_depth(self):
+    def test_effective_depth_defaults_to_factor(self):
+        # Mohaseb2000 convention: d = 0.9 h
         dims = _SectionDims(name="S1", b=300.0, h=500.0)
         np.testing.assert_allclose(dims.d, 0.9 * 500.0)
+
+    def test_effective_depth_from_cover(self):
+        dims = _SectionDims(
+            name="S1", b=300.0, h=500.0,
+            cover=40.0, bar_diameter=20.0, d_mode="cover",
+        )
+        np.testing.assert_allclose(dims.d, 500.0 - 40.0 - 10.0)
+
+    def test_effective_depth_falls_back_for_shallow_section(self):
+        dims = _SectionDims(
+            name="S2", b=300.0, h=30.0,
+            cover=40.0, bar_diameter=20.0, d_mode="cover",
+        )
+        np.testing.assert_allclose(dims.d, 0.9 * 30.0)
 
     def test_repr_fields(self):
         dims = _SectionDims(name="BM1", b=250.0, h=450.0)
@@ -484,16 +543,17 @@ class TestFullRun:
     def test_ratio_is_positive(self, simple_cross_frame):
         checker = JointShearChecker(simple_cross_frame, ductility="intermediate")
         df = checker.run()
-        if df.empty:
+        checked = df[df["Checked"]]
+        if checked.empty:
             pytest.skip("No results generated.")
-        assert (df["Ratio"] > 0).all()
+        assert (checked["Ratio"] > 0).all()
 
     def test_status_ok_ng(self, simple_cross_frame):
         checker = JointShearChecker(simple_cross_frame, ductility="intermediate")
         df = checker.run()
         if df.empty:
             pytest.skip("No results generated.")
-        assert df["Status"].isin({"OK", "NG"}).all()
+        assert df["Status"].isin({"OK", "NG", "N/A"}).all()
 
     def test_rectangular_column_uses_local_axis_2_depth(self, simple_cross_frame):
         checker = JointShearChecker(simple_cross_frame, ductility="intermediate")
@@ -586,7 +646,12 @@ class TestEdgeCases:
         etabs   = _make_etabs(beams, columns, points, rebars, dims)
         checker = JointShearChecker(etabs)
         df      = checker.run()
-        assert df.empty
+        # No demand can be computed, but the joint is still reported
+        assert not df["Checked"].any()
+        assert (df["Status"] == "N/A").all()
+        assert df["Ratio"].isna().all()
+        assert len(checker.skipped) == len(df)
+        assert (df["Reason"] == "no beam in this direction").all()
 
     def test_single_sided_beam_skipped(self):
         """Only one beam (no opposite beam) → no valid check → skipped."""
@@ -608,7 +673,8 @@ class TestEdgeCases:
         etabs  = _make_etabs(beams, columns, points, rebars, dims)
         checker = JointShearChecker(etabs)
         df = checker.run()
-        assert df.empty
+        assert not df["Checked"].any()
+        assert (df["Status"] == "N/A").all()
 
     def test_multiple_beams_on_one_face_are_skipped(self):
         points = [
@@ -634,17 +700,20 @@ class TestEdgeCases:
         dims = {"COL500": (500.0, 500.0), "BM400": (300.0, 500.0)}
         checker = JointShearChecker(_make_etabs(beams, columns, points, rebars, dims))
 
-        assert checker.run().empty
+        df = checker.run()
+        assert not df["Checked"].any()
+        assert df["Reason"].str.contains("multiple beams").any()
+        assert (df["Status"] == "N/A").all()
 
     def test_different_beam_widths(self, simple_cross_frame):
         """Changing beam widths should alter b_e (≠ default 500)."""
         # Override section dims so beams are narrower (b=200)
         checker = JointShearChecker(simple_cross_frame, ductility="intermediate")
-        # Manually verify formula: b_e = min(b_avg+h, b_avg+2x, b_col_perp)
+        # Manually verify formula: b_e = min(b_avg+h, b_avg+2x, b_col)
         # b_avg=200, h=500, x=(500-200)/2=150 → candidates: 700, 500, 500 → b_e=500
         inp = JointShearInputs(
             fc=25.0, fy=400.0,
-            b_col=500.0, h_col=500.0, b_col_perp=500.0,
+            b_col=500.0, h_col=500.0, confinement_column_width=500.0,
             h_col_top=3000.0, h_col_bottom=3000.0,
             b_beam_plus=200.0, h_beam_plus=500.0,
             d_beam_plus_top=450.0, d_beam_plus_bot=450.0,
@@ -661,7 +730,7 @@ class TestEdgeCases:
             confined_override=False,
         )
         r = joint_shear_check(inp)
-        np.testing.assert_allclose(r.b_e, 500.0, atol=0.1)   # limited by b_col_perp
+        np.testing.assert_allclose(r.b_e, 500.0, atol=0.1)   # limited by the column width
         assert r.a_j == pytest.approx(500.0 * 500.0, abs=1.0)
 
     def test_high_ductility_phi(self):
@@ -669,7 +738,7 @@ class TestEdgeCases:
         inp = JointShearInputs(
             ductility="high",
             fc=30.0, fy=420.0,
-            b_col=500.0, h_col=500.0, b_col_perp=500.0,
+            b_col=500.0, h_col=500.0, confinement_column_width=500.0,
             h_col_top=3000.0, h_col_bottom=3000.0,
             b_beam_plus=300.0, h_beam_plus=500.0,
             d_beam_plus_top=450.0, d_beam_plus_bot=450.0,
@@ -687,6 +756,174 @@ class TestEdgeCases:
         r = joint_shear_check(inp)
         np.testing.assert_allclose(r.phi, 0.85)
         np.testing.assert_allclose(r.alpha, 1.7)
+
+
+# ============================================================================
+# Tests: roof joints (no column above) are checked, not skipped
+# ============================================================================
+
+class TestRoofJoint:
+    def test_roof_joint_produces_a_result(self, roof_cross_frame):
+        df = JointShearChecker(roof_cross_frame).run()
+
+        assert not df.empty
+        row = df[(df["Column"] == "C1") & (df["Direction"] == "Major")]
+        assert len(row) == 1
+        assert row["Col_Above"].iloc[0] == False            # noqa: E712 (numpy bool)
+        assert row["Col_Cont"].iloc[0] == False             # noqa: E712
+        assert row["Status"].iloc[0] in ("OK", "NG")
+
+    def test_roof_joint_uses_the_lower_alpha(self, simple_cross_frame, roof_cross_frame):
+        interior = JointShearChecker(simple_cross_frame).run()
+        roof = JointShearChecker(roof_cross_frame).run()
+
+        interior_row = interior[(interior["Column"] == "C1") & (interior["Direction"] == "Major")]
+        roof_row = roof[(roof["Column"] == "C1") & (roof["Direction"] == "Major")]
+
+        # Continuous column + continuous beams + not confined (no transverse beams)
+        assert interior_row["Col_Cont"].iloc[0] == True      # noqa: E712
+        assert interior_row["alpha"].iloc[0] == pytest.approx(1.2)
+        # No column above → not continuous → Table 18.8.4.3 "other" column
+        assert roof_row["alpha"].iloc[0] == pytest.approx(1.0)
+
+
+# ============================================================================
+# Tests: units are restored and skipped joints are reported
+# ============================================================================
+
+class TestRunBookkeeping:
+    def test_run_restores_present_units(self, simple_cross_frame):
+        calls = []
+        simple_cross_frame.get_current_unit = lambda: ("kN", "m")
+        simple_cross_frame.set_current_unit = (
+            lambda force, length: calls.append((force, length))
+        )
+
+        JointShearChecker(simple_cross_frame).run()
+
+        assert calls[0] == ("N", "mm")
+        assert calls[-1] == ("kN", "m")
+
+    def test_single_sided_joint_is_recorded_as_skipped(self):
+        points = [
+            {"UniqueName": "P0",    "X": 0.0,    "Y": 0.0, "Z": 0.0},
+            {"UniqueName": "P1",    "X": 0.0,    "Y": 0.0, "Z": 3500.0},
+            {"UniqueName": "BR_PT", "X": 5000.0, "Y": 0.0, "Z": 3500.0},
+        ]
+        columns = [
+            {"UniqueName": "C1", "Story": "S1", "Label": "C1",
+             "UniquePtI": "P0", "UniquePtJ": "P1", "section": "COL500"},
+        ]
+        beams = [
+            {"UniqueName": "BR", "Story": "S1",
+             "UniquePtI": "P1", "UniquePtJ": "BR_PT", "section": "BM400"},
+        ]
+        rebars = {"BR": ((1000.0, 1000.0), (500.0, 500.0))}
+        dims = {"COL500": (500.0, 500.0), "BM400": (300.0, 500.0)}
+        checker = JointShearChecker(_make_etabs(beams, columns, points, rebars, dims))
+
+        df = checker.run()
+        assert not df["Checked"].any()
+        assert df["Reason"].str.contains("one face only").any()
+        assert (df["Status"] == "N/A").all()
+
+        skipped = checker.skipped_dataframe()
+        assert len(skipped) == 2
+        assert set(skipped["Direction"]) == {"Major", "Minor"}
+        assert skipped["Column"].eq("C1").all()
+        assert skipped["Reason"].str.contains("one face only").any()
+
+    def test_skipped_is_reset_between_runs(self, simple_cross_frame):
+        checker = JointShearChecker(simple_cross_frame)
+        checker.run()
+        first = len(checker.skipped)
+        checker.run()
+        assert len(checker.skipped) == first
+
+
+# ============================================================================
+# Tests: defaults that reproduce the reference implementation
+# ============================================================================
+
+class TestDefaults:
+    def test_modes_match_the_reference_implementation(self, simple_cross_frame):
+        """The agreed defaults: V_col from the *sum* of both moments, full
+        column lengths and d = 0.9 h (Mohaseb2000 parity)."""
+        checker = JointShearChecker(simple_cross_frame)
+
+        assert checker.v_col_moment_mode == "sum"
+        assert checker.length_mode == "full"
+        assert checker.d_mode == "factor"
+
+    def test_run_reports_the_sum_based_column_shear(self, simple_cross_frame):
+        """V_col in the table must equal (Mn1 + Mn2)/L, not max()/L."""
+        # Beam moments are symmetric here, so Mn1 == Mn2 and the summed V_col
+        # is exactly twice the max() one — the two modes must differ.
+        default = JointShearChecker(simple_cross_frame).run()
+        peak = JointShearChecker(
+            simple_cross_frame, v_col_moment_mode="max"
+        ).run()
+
+        row_default = default[default["Checked"]]
+        row_peak = peak[peak["Checked"]]
+        if row_default.empty or row_peak.empty:
+            pytest.skip("No results generated.")
+
+        np.testing.assert_allclose(
+            row_default["V_col_kN"].to_numpy(),
+            2.0 * row_peak["V_col_kN"].to_numpy(),
+            rtol=1e-6,
+        )
+        np.testing.assert_allclose(
+            row_default["V_u_kN"].to_numpy(),
+            row_peak["V_u_kN"].to_numpy() - row_peak["V_col_kN"].to_numpy(),
+            rtol=1e-5,
+        )
+
+    def test_unknown_mode_is_rejected(self, simple_cross_frame):
+        with pytest.raises(ValueError, match="v_col_moment_mode"):
+            JointShearChecker(simple_cross_frame, v_col_moment_mode="total")
+        with pytest.raises(ValueError, match="length_mode"):
+            JointShearChecker(simple_cross_frame, length_mode="net")
+        with pytest.raises(ValueError, match="d_mode"):
+            JointShearChecker(simple_cross_frame, d_mode="auto")
+
+
+# ============================================================================
+# Tests: export
+# ============================================================================
+
+class TestExport:
+    def test_export_json_round_trip(self, simple_cross_frame, tmp_path):
+        import json
+
+        checker = JointShearChecker(simple_cross_frame)
+        df = checker.run()
+
+        path = checker.export(tmp_path / "joint_shear_results.json")
+
+        payload = json.loads(path.read_text(encoding="utf-8"))
+        assert "__detail__" not in payload
+        assert "__geometry__" not in payload
+        assert "Ratio" in payload
+        assert len(payload["Ratio"]) == len(df)
+        assert set(payload).issubset(set(df.columns))
+
+    def test_export_includes_details_on_request(self, simple_cross_frame, tmp_path):
+        import json
+
+        checker = JointShearChecker(simple_cross_frame)
+        checker.run()
+
+        path = checker.export(tmp_path / "js_details.json", include_details=True)
+
+        payload = json.loads(path.read_text(encoding="utf-8"))
+        assert "__detail__" in payload
+        assert "__geometry__" in payload
+
+    def test_export_requires_a_run(self, simple_cross_frame, tmp_path):
+        with pytest.raises(RuntimeError):
+            JointShearChecker(simple_cross_frame).export(tmp_path / "x.json")
 
 
 # ============================================================================
